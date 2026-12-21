@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ItWillF placeholder</title>
+<meta name="claude:search" content="A one-screen placeholder home page for ItWillF, an open-source crypto market anomaly scanner that is still being built. A huge ITWILLF wordmark whose letters drift up and down like a price chart, joined by a coral line, sits on a deep cobalt field. Below it the J.P. Morgan line It will fluctuate, a coming-soon note and a link to the GitHub repository. Also a landing page, splash or under-construction page.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%231b2cc1'/%3E%3Cpolyline points='8,44 22,30 32,38 44,16 56,26' fill='none' stroke='%23ff5a3c' stroke-width='7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#1b2cc1,#0b1260);--ink:#fff;--soft:light-dark(#c9cffb,#9aa3e6);--hot:#ff5a3c}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip;display:flex;flex-direction:column}
+a{color:inherit}
+header,footer{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;padding:20px max(5vw,16px)}
+header b{font-weight:600;letter-spacing:.01em}
+header span,footer{color:var(--soft);font-size:14px}
+main{flex:1;display:flex;flex-direction:column;justify-content:center;padding:0 max(4vw,12px);position:relative}
+.mark{position:relative;margin:0 auto;width:100%;max-width:1400px}
+h1{margin:0;font:400 clamp(88px,23vw,340px)/1 Anton,Impact,'Arial Narrow',sans-serif;display:flex;justify-content:space-between;position:relative;z-index:1}
+h1 i{font-style:normal;display:block;will-change:transform}
+svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;z-index:2;pointer-events:none}
+polyline{fill:none;stroke:var(--hot);stroke-width:clamp(5px,1vw,12px);stroke-linecap:round;stroke-linejoin:round}
+circle{fill:var(--hot)}
+.under{max-width:1400px;margin:clamp(20px,4vw,48px) auto 0;width:100%;display:flex;justify-content:space-between;align-items:end;gap:20px 40px;flex-wrap:wrap}
+blockquote{margin:0;font:400 clamp(30px,4.4vw,52px)/1.05 Anton,Impact,sans-serif}
+blockquote cite{display:block;font:15px/1.5 Inter,system-ui,sans-serif;color:var(--soft);margin-top:10px;font-style:normal}
+.note{max-width:30em;font-size:17px}
+.note p{margin:0 0 14px}
+.btn{display:inline-flex;align-items:center;gap:10px;min-height:44px;padding:0 20px;border-radius:999px;background:#fff;color:#0b1260;font-weight:600;text-decoration:none}
+.btn:hover{background:var(--hot);color:#fff}
+.btn:focus-visible{outline:3px solid var(--hot);outline-offset:3px}
+</style>
+</head>
+<body>
+<header><b>ItWillF</b><span>Crypto market anomaly scanner</span></header>
+<main>
+  <div class="mark" id="mark">
+    <h1 id="word" aria-label="ITWILLF"><i>I</i><i>T</i><i>W</i><i>I</i><i>L</i><i>L</i><i>F</i></h1>
+    <svg id="chart" aria-hidden="true"><polyline id="line"/><circle id="dot" r="8"/></svg>
+  </div>
+  <div class="under">
+    <blockquote>It will fluctuate.<cite>J.P. Morgan, asked what the market would do</cite></blockquote>
+    <div class="note">
+      <p>A live scanner that spots unusual price and volume moves across crypto exchanges is on its way. It is open source and built by an automated AI pipeline, in public.</p>
+      <a class="btn" href="https://github.com/itwillf/itwillf-core">Follow along on GitHub</a>
+    </div>
+  </div>
+</main>
+<footer><span>itwillf.com</span><span>Coming soon · MIT licensed</span></footer>
+<script>
+{
+  const word=document.getElementById('word'),mark=document.getElementById('mark'),line=document.getElementById('line'),dot=document.getElementById('dot');
+  const els=[...word.children];
+  const base=[0.10,-0.06,0.14,-0.12,0.04,0.18,-0.16];
+  const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const draw=t=>{
+    const h=word.clientHeight,box=mark.getBoundingClientRect();
+    const pts=els.map((e,i)=>{
+      const off=(base[i]+(still?0:0.05*Math.sin(t/1400+i*1.7)))*h*0.5;
+      e.style.transform=`translateY(${off}px)`;
+      const r=e.getBoundingClientRect();
+      return [r.left-box.left+r.width/2, r.top-box.top+h*0.08];
+    });
+    line.setAttribute('points',pts.map(p=>p.join(',')).join(' '));
+    const l=pts[pts.length-1];dot.setAttribute('cx',l[0]);dot.setAttribute('cy',l[1]);
+    dot.setAttribute('r',Math.max(6,h*0.035));
+  };
+  const loop=t=>{draw(t);requestAnimationFrame(loop)};
+  document.fonts.ready.then(()=>still?draw(0):requestAnimationFrame(loop));
+  const ro=new ResizeObserver(()=>draw(performance.now()));ro.observe(mark);
+}
+</script>
+</body>
+</html>
