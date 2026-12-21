@@ -135,6 +135,25 @@ While warming up, the new scanner detects but does not publish. A failed warm-up
 
 **The page survives anyway.** If the WebSocket drops for any reason, the page keeps showing what it has, shows a small "reconnecting" note, reconnects with backoff, and asks the REST API for events since the last one it saw, so nothing is missed.
 
+### 7.7 Web stack
+
+**Web app (server side)**
+- Java 21 + Spring Boot, in the same repository and build as the scanner, sharing the event model.
+- Spring MVC for the REST API: latest events, and events since a given event id (used for catch-up after a reconnect).
+- Spring's plain WebSocket support with simple JSON messages. No STOMP: the page only listens, so topics and acknowledgements are not needed.
+- PostgreSQL `LISTEN`/`NOTIFY` through the standard PgJDBC driver to receive new and updated events from the scanner.
+
+**Page (browser side)**
+- TypeScript + React, built with Vite. Chosen because most contributors already know React, and it keeps later feature requests (filters, charts, coin pages) easy.
+- The browser's built-in WebSocket with a small reconnect-and-catch-up helper. No extra realtime library.
+- Must load fast and work well on phones.
+- The Vite build output is packaged into the web app's container image, so page, API and WebSocket deploy together and share one origin.
+
+**Testing**
+- JUnit and Testcontainers (real PostgreSQL) for the server.
+- Playwright for an end-to-end browser test that checks a new event appears on the page live, and that the page recovers after a WebSocket drop.
+- The pipeline runs all tests before any deploy.
+
 ## 8. Decisions
 
 - Product is anomaly detection, not direction prediction.
@@ -154,6 +173,7 @@ While warming up, the new scanner detects but does not publish. A failed warm-up
 - (2026-12-21) Detection targets moves within minutes or less, including sub-minute windows.
 - (2026-12-21) v1 starts with Binance and Bybit spot. OKX, Gate/MEXC and futures come later, possibly as feature requests.
 - (2026-12-21) Hosting: Fly.io in a European region, as two apps from one codebase: a **scanner** app (collectors, detection, events, Telegram) and a **web** app (page, API, WebSocket). The page must never go down when scanner logic changes or an exchange is added.
+- (2026-12-21) Web stack: Spring Boot (MVC + plain WebSocket + Postgres LISTEN/NOTIFY) on the server, TypeScript + React + Vite for the page. See 7.7.
 
 ## 9. Proposed defaults (open to change)
 
@@ -176,5 +196,5 @@ While warming up, the new scanner detects but does not publish. A failed warm-up
 - The grouping window for combining detections into events.
 - Internal queueing, threading and module layout within the Spring Boot app.
 - Fly.io machine size, the Postgres plan and deployment details, provided they stay cheap and simple.
-- The web page's look and layout, provided it loads fast and works on phones.
+- The web page's look and layout, within the stack in 7.7.
 - Handling of reconnects, exchange outages and data gaps, provided gaps never produce false alerts.
