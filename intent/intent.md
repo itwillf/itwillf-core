@@ -52,7 +52,8 @@ It is a **scanner, not a signals service**. It detects and describes unusual beh
 - **Small maintainer team, free product:** low hosting cost and simple operations matter more than scale-out.
 - **Scale:** on the order of 1,000–3,000 spot pairs across Binance and Bybit in v1, growing toward 5,000 as exchanges are added.
 - **Hosting:** Fly.io, in a European region such as Frankfurt (`fra`). Binance and Bybit refuse connections from US IP addresses, so a US region must not be used.
-- **Hands-off delivery:** the project is built and extended by an automated pipeline (GitHub Actions). A merged change must deploy to production with no manual step, so the app ships as a single container image deployed with `flyctl`.
+- **Hands-off delivery:** the project is built and extended by an automated pipeline (GitHub Actions). A merged change must deploy to production with no manual step, so each app ships as a container image deployed with `flyctl`.
+- **No visible downtime:** the public web page must stay up while new scanner logic is deployed or a new exchange is connected. See 7.6.
 
 ## 7. Approach
 
@@ -60,7 +61,7 @@ It is a **scanner, not a signals service**. It detects and describes unusual beh
 
 |  | Approach | Trade-offs |
 | --- | --- | --- |
-| **A (chosen)** | One Spring Boot application split into clear modules that talk through in-process queues, with PostgreSQL for history | Simple to run, debug, review and host cheaply. Handles thousands of pairs. Module boundaries match the planned extension points. Restarts as a unit and scales up rather than out, which is acceptable at this size. |
+| **A (chosen)** | One Spring Boot application split into clear modules that talk through in-process queues, with PostgreSQL for history | Simple to run, debug, review and host cheaply. Handles thousands of pairs. Module boundaries match the planned extension points. Scales up rather than out, which is acceptable at this size. The web-facing part is deployed as a separate app from the same codebase so scanner deploys never take the page down (see 7.6). |
 | B | Separate services connected by a message stream (Kafka or similar) | Independent scaling and failure isolation, but much more infrastructure and cost than a free one-person product justifies. A can be split along the same seams later if needed. |
 | C | A paid combined market-data feed instead of direct exchange connections | Little exchange code to maintain, but a monthly cost for a free product, often more latency, and dependency on a vendor's coverage. |
 
@@ -76,7 +77,7 @@ The **coin** is the central unit throughout, not the trading pair, exchange, or 
 4. **Routing.** Decides who receives an event. In v1 it always returns "everyone." *Extension point:* personal filters, paid tiers.
 5. **Delivery.** Channel-specific renderers turn a channel-neutral alert record into that channel's format. v1 has two:
    - **Telegram:** a channel posted to by a bot, including editing or replying to update an event.
-   - **Web:** the same Spring Boot app serves the public page as static files, a REST endpoint returning the latest events (for the first page load), and a WebSocket endpoint that pushes new events and event updates to every open page. Page, API and WebSocket share one origin, so no cross-origin setup is needed.
+   - **Web:** a separate, small **web app** (see 7.6) serves the public page as static files, a REST endpoint returning the latest events (for the first page load), and a WebSocket endpoint that pushes new events and event updates to every open page. Page, API and WebSocket share one origin, so no cross-origin setup is needed.
 
    *Extension point:* mobile app push, then others.
 
@@ -113,6 +114,27 @@ Still building · started 15 min ago
 
 Build on an existing Java exchange library where it is reliable (e.g. XChange and its streaming modules), and write direct WebSocket connections where it isn't.
 
+### 7.6 Deployment without downtime
+
+The product is split into two Fly.io apps built from the same codebase, sharing PostgreSQL:
+
+- **scanner** (collectors, detection, events, Telegram delivery). Stateful and changes often: new detectors, new exchanges, tuning.
+- **web** (static page, REST API, WebSocket). Stateless and changes rarely.
+
+The scanner writes every new or updated event to PostgreSQL and announces it with `NOTIFY`. The web app `LISTEN`s and pushes it to open pages. Neither app calls the other directly, so either can be deployed while the other keeps running.
+
+**Web app: always up.** It runs on at least two machines with Fly's rolling deploy strategy and an HTTP health check, so one machine always serves traffic while the other is replaced. The static page itself can additionally be cached by a CDN.
+
+**Scanner: handover, not restart.** Only one scanner may publish at a time, otherwise alerts would be duplicated. A deploy uses a blue-green handover:
+
+1. The new scanner starts next to the old one, connects to the exchanges and warms its baselines from the stored one-minute history.
+2. When it is warm and healthy, it waits for a PostgreSQL advisory lock that marks the active publisher.
+3. The old scanner is told to stop, releases the lock, and the new one takes over within seconds.
+
+While warming up, the new scanner detects but does not publish. A failed warm-up or health check leaves the old scanner in charge, so a bad deploy never stops alerts. Adding an exchange is a scanner deploy like any other.
+
+**The page survives anyway.** If the WebSocket drops for any reason, the page keeps showing what it has, shows a small "reconnecting" note, reconnects with backoff, and asks the REST API for events since the last one it saw, so nothing is missed.
+
 ## 8. Decisions
 
 - Product is anomaly detection, not direction prediction.
@@ -131,7 +153,7 @@ Build on an existing Java exchange library where it is reliable (e.g. XChange an
 - (2026-12-21) Two delivery channels in v1: a public Telegram channel and a public web page with live WebSocket updates.
 - (2026-12-21) Detection targets moves within minutes or less, including sub-minute windows.
 - (2026-12-21) v1 starts with Binance and Bybit spot. OKX, Gate/MEXC and futures come later, possibly as feature requests.
-- (2026-12-21) Hosting: one Fly.io app in a European region serves the backend, the web page, its API and its WebSocket.
+- (2026-12-21) Hosting: Fly.io in a European region, as two apps from one codebase: a **scanner** app (collectors, detection, events, Telegram) and a **web** app (page, API, WebSocket). The page must never go down when scanner logic changes or an exchange is added.
 
 ## 9. Proposed defaults (open to change)
 
