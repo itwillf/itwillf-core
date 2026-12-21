@@ -1,6 +1,6 @@
 # Crypto Market Anomaly Scanner — Design
 
-Date: 2026-12-20 Status: draft for approval
+Date: 2026-12-20, updated 2026-12-21 Status: draft for approval
 
 ## 1. Intent and why
 
@@ -19,9 +19,12 @@ It is a **scanner, not a signals service**. It detects and describes unusual beh
 - Watch **all spot trading pairs** on the chosen centralized exchanges, not a hand-picked list.
 - Detect **volume spikes and price spikes, both up and down,** relative to each pair's own normal behaviour and to the market as a whole. Sharp drops are as important as rises and use the same bar, with clearly distinct wording (e.g. "🔻 Unusual selling on XYZ").
 - **Market-wide moves:** Bitcoin and Ethereum are alertable in their own right. When the whole market moves, the alert is about BTC and/or ETH, because the rest follows them. Other coins moving in line with the market produce no alert. Only coins moving unusually *relative to the market* do.
-- **v1 exchanges:** Binance, Bybit, OKX, plus one exchange known for listing new coins early (Gate or MEXC; the builder picks based on connection reliability and library support).
+- **Fast moves:** detect volume spikes and price moves that build over a few minutes or less, down to sub-minute windows (for example 10 s, 30 s, 1 min and 5 min). Detection works on the live trade stream, not only on closed one-minute candles.
+- **v1 exchanges:** start with **Binance and Bybit**. OKX and an early-listing exchange (Gate or MEXC) are the first planned additions, and each is added as a new collector without changes elsewhere.
 - Turn detections into **one event per coin** (not per pair or exchange), with context: magnitude vs normal, which exchanges, market context, how far along the move is.
-- **Broadcast** the same alerts to everyone through a **public Telegram channel**.
+- **Broadcast** the same alerts to everyone through two channels:
+  - a **public Telegram channel**, and
+  - a **public web page** that anyone can open without an account to see the latest detections, updated live over WebSocket as new events arrive and as existing ones develop.
 - Update an alert as its event develops (edit or reply) rather than posting repeats.
 - Keep alert volume low and meaningful: an initial budget of roughly **5–15 alerts a day**, with the bar rising automatically in volatile markets.
 
@@ -30,7 +33,8 @@ It is a **scanner, not a signals service**. It detects and describes unusual beh
 - Futures/derivatives data (open interest, liquidations, funding). Planned for later (see 7.2).
 - On-chain / DEX tokens and new-launch detection. Possible later. v1 is centralized exchanges only.
 - Personal filters, user accounts, or settings. Everyone gets the same alerts.
-- Mobile app. Planned as the second delivery channel.
+- Mobile app. Planned as a later delivery channel.
+- Accounts, logins or personalization on the web page. It is a public read-only view.
 - Payments or paid tiers. The product is free for now.
 - Price prediction, trade recommendations, or automated trading.
 
@@ -46,7 +50,10 @@ It is a **scanner, not a signals service**. It detects and describes unusual beh
 - **Stack:** Java + Spring Boot, chosen so the code stays approachable for contributors to read and review.
 - **New codebase.** Built from scratch; no legacy code is reused.
 - **Small maintainer team, free product:** low hosting cost and simple operations matter more than scale-out.
-- **Scale:** on the order of 1,000–5,000 spot pairs across four exchanges.
+- **Scale:** on the order of 1,000–3,000 spot pairs across Binance and Bybit in v1, growing toward 5,000 as exchanges are added.
+- **Hosting:** Fly.io, in a European region such as Frankfurt (`fra`). Binance and Bybit refuse connections from US IP addresses, so a US region must not be used.
+- **Hands-off delivery:** the project is built and extended by an automated pipeline (GitHub Actions). A merged change must deploy to production with no manual step, so each app ships as a container image deployed with `flyctl`.
+- **No visible downtime:** the public web page must stay up while new scanner logic is deployed or a new exchange is connected. See 7.6.
 
 ## 7. Approach
 
@@ -54,7 +61,7 @@ It is a **scanner, not a signals service**. It detects and describes unusual beh
 
 |  | Approach | Trade-offs |
 | --- | --- | --- |
-| **A (chosen)** | One Spring Boot application split into clear modules that talk through in-process queues, with PostgreSQL for history | Simple to run, debug, review and host cheaply. Handles thousands of pairs. Module boundaries match the planned extension points. Restarts as a unit and scales up rather than out, which is acceptable at this size. |
+| **A (chosen)** | One Spring Boot application split into clear modules that talk through in-process queues, with PostgreSQL for history | Simple to run, debug, review and host cheaply. Handles thousands of pairs. Module boundaries match the planned extension points. Scales up rather than out, which is acceptable at this size. The web-facing part is deployed as a separate app from the same codebase so scanner deploys never take the page down (see 7.6). |
 | B | Separate services connected by a message stream (Kafka or similar) | Independent scaling and failure isolation, but much more infrastructure and cost than a free one-person product justifies. A can be split along the same seams later if needed. |
 | C | A paid combined market-data feed instead of direct exchange connections | Little exchange code to maintain, but a monthly cost for a free product, often more latency, and dependency on a vendor's coverage. |
 
@@ -65,10 +72,14 @@ It is a **scanner, not a signals service**. It detects and describes unusual beh
 The **coin** is the central unit throughout, not the trading pair, exchange, or market type. This is what lets futures, new channels and filters be added without rework.
 
 1. **Collectors** (per exchange, per market type). Connect to exchange live feeds (WebSocket preferred over polling, for speed), and normalize trades and prices into one common internal format. Spot collectors only in v1. *Extension point:* futures collectors are added alongside, emitting the same normalized format plus futures-specific fields.
-2. **Detection.** Maintains each pair's rolling "normal" (volume and price behaviour) in memory, and runs detectors over it. Each detector emits a detection: "something is unusual on this coin, on this pair/exchange, here's what and by how much." v1 detectors: volume spike, price spike. *Extension point:* futures detectors (open-interest surge, liquidation wave, unusual funding) are added next to these.
+2. **Detection.** Maintains each pair's rolling "normal" (volume and price behaviour) in memory, over several window lengths from seconds to minutes, and runs detectors over it as trades arrive. Each detector emits a detection: "something is unusual on this coin, on this pair/exchange, here's what and by how much." v1 detectors: volume spike, price spike. *Extension point:* futures detectors (open-interest surge, liquidation wave, unusual funding) are added next to these.
 3. **Events.** Groups all detections for the same coin within a time window into one event. Tracks the event's lifecycle (building / peaking / fading / over), whether it is happening on one exchange or many, and market context (is the whole market moving?). Applies the global noise rules: the alert budget, market-wide suppression, and update-instead-of-repeat.
 4. **Routing.** Decides who receives an event. In v1 it always returns "everyone." *Extension point:* personal filters, paid tiers.
-5. **Delivery.** Channel-specific renderers turn a channel-neutral alert record into that channel's format. v1: Telegram channel (posted by a bot), including editing or replying to update an event. *Extension point:* mobile app push, then others.
+5. **Delivery.** Channel-specific renderers turn a channel-neutral alert record into that channel's format. v1 has two:
+   - **Telegram:** a channel posted to by a bot, including editing or replying to update an event.
+   - **Web:** a separate, small **web app** (see 7.6) serves the public page as static files, a REST endpoint returning the latest events (for the first page load), and a WebSocket endpoint that pushes new events and event updates to every open page. Page, API and WebSocket share one origin, so no cross-origin setup is needed.
+
+   *Extension point:* mobile app push, then others.
 
 Alerts are always built from events, never directly from raw detections.
 
@@ -103,6 +114,46 @@ Still building · started 15 min ago
 
 Build on an existing Java exchange library where it is reliable (e.g. XChange and its streaming modules), and write direct WebSocket connections where it isn't.
 
+### 7.6 Deployment without downtime
+
+The product is split into two Fly.io apps built from the same codebase, sharing PostgreSQL:
+
+- **scanner** (collectors, detection, events, Telegram delivery). Stateful and changes often: new detectors, new exchanges, tuning.
+- **web** (static page, REST API, WebSocket). Stateless and changes rarely.
+
+The scanner writes every new or updated event to PostgreSQL and announces it with `NOTIFY`. The web app `LISTEN`s and pushes it to open pages. Neither app calls the other directly, so either can be deployed while the other keeps running.
+
+**Web app: always up.** It runs on at least two machines with Fly's rolling deploy strategy and an HTTP health check, so one machine always serves traffic while the other is replaced. The static page itself can additionally be cached by a CDN.
+
+**Scanner: handover, not restart.** Only one scanner may publish at a time, otherwise alerts would be duplicated. A deploy uses a blue-green handover:
+
+1. The new scanner starts next to the old one, connects to the exchanges and warms its baselines from the stored one-minute history.
+2. When it is warm and healthy, it waits for a PostgreSQL advisory lock that marks the active publisher.
+3. The old scanner is told to stop, releases the lock, and the new one takes over within seconds.
+
+While warming up, the new scanner detects but does not publish. A failed warm-up or health check leaves the old scanner in charge, so a bad deploy never stops alerts. Adding an exchange is a scanner deploy like any other.
+
+**The page survives anyway.** If the WebSocket drops for any reason, the page keeps showing what it has, shows a small "reconnecting" note, reconnects with backoff, and asks the REST API for events since the last one it saw, so nothing is missed.
+
+### 7.7 Web stack
+
+**Web app (server side)**
+- Java 21 + Spring Boot, in the same repository and build as the scanner, sharing the event model.
+- Spring MVC for the REST API: latest events, and events since a given event id (used for catch-up after a reconnect).
+- Spring's plain WebSocket support with simple JSON messages. No STOMP: the page only listens, so topics and acknowledgements are not needed.
+- PostgreSQL `LISTEN`/`NOTIFY` through the standard PgJDBC driver to receive new and updated events from the scanner.
+
+**Page (browser side)**
+- TypeScript + React, built with Vite. Chosen because most contributors already know React, and it keeps later feature requests (filters, charts, coin pages) easy.
+- The browser's built-in WebSocket with a small reconnect-and-catch-up helper. No extra realtime library.
+- Must load fast and work well on phones.
+- The Vite build output is packaged into the web app's container image, so page, API and WebSocket deploy together and share one origin.
+
+**Testing**
+- JUnit and Testcontainers (real PostgreSQL) for the server.
+- Playwright for an end-to-end browser test that checks a new event appears on the page live, and that the page recovers after a WebSocket drop.
+- The pipeline runs all tests before any deploy.
+
 ## 8. Decisions
 
 - Product is anomaly detection, not direction prediction.
@@ -112,12 +163,17 @@ Build on an existing Java exchange library where it is reliable (e.g. XChange an
 - Spot only for v1, structured so futures detection can be added later.
 - Drops are as important as rises.
 - Market-wide moves are reported as BTC/ETH alerts only. Coins that simply follow the market are not alerted.
-- v1 exchanges: Binance, Bybit, OKX, and one early-listing exchange (Gate or MEXC).
+- v1 exchanges: Binance, Bybit, OKX, and one early-listing exchange (Gate or MEXC). Superseded on 2026-12-21, see below.
 - Alerts are independent of delivery channel. Telegram first, then a mobile app.
 - Broadcast: the same alerts for everyone.
 - Free for now.
 - Java + Spring Boot, starting from scratch.
 - Approach A.
+- (2026-12-21) Two delivery channels in v1: a public Telegram channel and a public web page with live WebSocket updates.
+- (2026-12-21) Detection targets moves within minutes or less, including sub-minute windows.
+- (2026-12-21) v1 starts with Binance and Bybit spot. OKX, Gate/MEXC and futures come later, possibly as feature requests.
+- (2026-12-21) Hosting: Fly.io in a European region, as two apps from one codebase: a **scanner** app (collectors, detection, events, Telegram) and a **web** app (page, API, WebSocket). The page must never go down when scanner logic changes or an exchange is added.
+- (2026-12-21) Web stack: Spring Boot (MVC + plain WebSocket + Postgres LISTEN/NOTIFY) on the server, TypeScript + React + Vite for the page. See 7.7.
 
 ## 9. Proposed defaults (open to change)
 
@@ -127,10 +183,10 @@ Build on an existing Java exchange library where it is reliable (e.g. XChange an
 - An initial alert budget of about 5–15 a day, with thresholds tuned toward it.
 - Events are updated in place (edit or reply) rather than reposted.
 - WebSocket feeds over polling.
-- PostgreSQL for history and replay.
+- PostgreSQL for history and replay, hosted on Fly.io in the same region as the app.
 - **The alert budget is a tuning target, not a hard cap.** Thresholds are tuned offline toward 5–15 a day. Live, if many events compete, the strongest go first. A truly exceptional event is never dropped for budget reasons. Updates to an existing event don't count against the budget.
 - **Pair scope:** all quote currencies (USDT, USDC, BTC, ETH, fiat), with prices converted to USD so quote-currency moves don't create false spikes. Excluded in v1: stablecoin-vs-stablecoin pairs (depegs are out of scope), and leveraged tokens (e.g. XYZUP/XYZDOWN).
-- **Speed target:** an alert goes out within about 60 seconds of a move becoming detectable.
+- **Speed target:** an event reaches the web page within about 5 seconds, and Telegram within about 15 seconds, of a move becoming detectable.
 - **Pre-launch:** before going public, a few weeks of one-minute history are pulled from exchange APIs to warm up baselines and tune thresholds by replay, then the scanner runs on a private Telegram channel as a trial until alert volume and quality look right.
 
 ## 10. Left to the builder
@@ -139,5 +195,6 @@ Build on an existing Java exchange library where it is reliable (e.g. XChange an
 - Lifecycle rules for building / peaking / fading.
 - The grouping window for combining detections into events.
 - Internal queueing, threading and module layout within the Spring Boot app.
-- Hosting and deployment setup, provided it stays cheap and simple.
+- Fly.io machine size, the Postgres plan and deployment details, provided they stay cheap and simple.
+- The web page's look and layout, within the stack in 7.7.
 - Handling of reconnects, exchange outages and data gaps, provided gaps never produce false alerts.
