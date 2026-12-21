@@ -1,0 +1,143 @@
+# Crypto Market Anomaly Scanner — Design
+
+Date: 2026-12-20 Status: draft for approval
+
+## 1. Intent and why
+
+Occasional crypto traders often only find out about an unusual move (a coin suddenly running, a volume spike) the next day, from the news. The product watches crypto markets continuously and tells people **while a move is happening**, so they can decide whether to act.
+
+It is a **scanner, not a signals service**. It detects and describes unusual behaviour. It never predicts direction or tells anyone to buy or sell. "Here is something unusual happening right now, and here is how far along it is" is the promise. This framing matters for user trust and for legal risk: wording that implies guaranteed outcomes is to be avoided everywhere, including in alert text.
+
+## 2. Who it's for
+
+**Primary user:** the occasional trader. They don't watch charts all day, don't run their own screener, and buy through a centralized exchange account. They need the alert to come to them (push), to be rare enough not to mute, and to carry enough context to decide in about a minute.
+
+**Later, not v1:** people who build their own trading bots (an API or webhook feed of the same events).
+
+## 3. Goals
+
+- Watch **all spot trading pairs** on the chosen centralized exchanges, not a hand-picked list.
+- Detect **volume spikes and price spikes, both up and down,** relative to each pair's own normal behaviour and to the market as a whole. Sharp drops are as important as rises and use the same bar, with clearly distinct wording (e.g. "🔻 Unusual selling on XYZ").
+- **Market-wide moves:** Bitcoin and Ethereum are alertable in their own right. When the whole market moves, the alert is about BTC and/or ETH, because the rest follows them. Other coins moving in line with the market produce no alert. Only coins moving unusually *relative to the market* do.
+- **v1 exchanges:** Binance, Bybit, OKX, plus one exchange known for listing new coins early (Gate or MEXC; the builder picks based on connection reliability and library support).
+- Turn detections into **one event per coin** (not per pair or exchange), with context: magnitude vs normal, which exchanges, market context, how far along the move is.
+- **Broadcast** the same alerts to everyone through a **public Telegram channel**.
+- Update an alert as its event develops (edit or reply) rather than posting repeats.
+- Keep alert volume low and meaningful: an initial budget of roughly **5–15 alerts a day**, with the bar rising automatically in volatile markets.
+
+## 4. Non-goals (v1)
+
+- Futures/derivatives data (open interest, liquidations, funding). Planned for later (see 7.2).
+- On-chain / DEX tokens and new-launch detection. Possible later. v1 is centralized exchanges only.
+- Personal filters, user accounts, or settings. Everyone gets the same alerts.
+- Mobile app. Planned as the second delivery channel.
+- Payments or paid tiers. The product is free for now.
+- Price prediction, trade recommendations, or automated trading.
+
+## 5. Anti-goals (failure even if it technically works)
+
+- **A noisy channel.** If occasional traders get dozens of alerts a day, or most alerts are trivial, they mute it, and the product has failed.
+- **Late alerts presented as early.** An alert for a move that is already over, presented as if it were starting, misleads the user. The "how far along" status must be honest.
+- **Signal-service language.** Anything that reads as "buy this" or implies a guaranteed outcome.
+- **Market-wide moves spamming per-coin alerts.** When the whole market drops 8%, the result must not be 200 coin alerts.
+
+## 6. Constraints
+
+- **Stack:** Java + Spring Boot, chosen so the code stays approachable for contributors to read and review.
+- **New codebase.** Built from scratch; no legacy code is reused.
+- **Small maintainer team, free product:** low hosting cost and simple operations matter more than scale-out.
+- **Scale:** on the order of 1,000–5,000 spot pairs across four exchanges.
+
+## 7. Approach
+
+### 7.1 Approaches considered
+
+|  | Approach | Trade-offs |
+| --- | --- | --- |
+| **A (chosen)** | One Spring Boot application split into clear modules that talk through in-process queues, with PostgreSQL for history | Simple to run, debug, review and host cheaply. Handles thousands of pairs. Module boundaries match the planned extension points. Restarts as a unit and scales up rather than out, which is acceptable at this size. |
+| B | Separate services connected by a message stream (Kafka or similar) | Independent scaling and failure isolation, but much more infrastructure and cost than a free one-person product justifies. A can be split along the same seams later if needed. |
+| C | A paid combined market-data feed instead of direct exchange connections | Little exchange code to maintain, but a monthly cost for a free product, often more latency, and dependency on a vendor's coverage. |
+
+**Chosen: A.**
+
+### 7.2 Structure: modules and extension points
+
+The **coin** is the central unit throughout, not the trading pair, exchange, or market type. This is what lets futures, new channels and filters be added without rework.
+
+1. **Collectors** (per exchange, per market type). Connect to exchange live feeds (WebSocket preferred over polling, for speed), and normalize trades and prices into one common internal format. Spot collectors only in v1. *Extension point:* futures collectors are added alongside, emitting the same normalized format plus futures-specific fields.
+2. **Detection.** Maintains each pair's rolling "normal" (volume and price behaviour) in memory, and runs detectors over it. Each detector emits a detection: "something is unusual on this coin, on this pair/exchange, here's what and by how much." v1 detectors: volume spike, price spike. *Extension point:* futures detectors (open-interest surge, liquidation wave, unusual funding) are added next to these.
+3. **Events.** Groups all detections for the same coin within a time window into one event. Tracks the event's lifecycle (building / peaking / fading / over), whether it is happening on one exchange or many, and market context (is the whole market moving?). Applies the global noise rules: the alert budget, market-wide suppression, and update-instead-of-repeat.
+4. **Routing.** Decides who receives an event. In v1 it always returns "everyone." *Extension point:* personal filters, paid tiers.
+5. **Delivery.** Channel-specific renderers turn a channel-neutral alert record into that channel's format. v1: Telegram channel (posted by a bot), including editing or replying to update an event. *Extension point:* mobile app push, then others.
+
+Alerts are always built from events, never directly from raw detections.
+
+### 7.3 Alert record (channel-neutral)
+
+- Coin, and a one-line headline (e.g. "Unusual buying on XYZ")
+- What is unusual and by how much, compared with normal for this coin (e.g. volume 12× usual, price +18% in 15 min)
+- Where: which exchanges and pairs, and whether it's one exchange or broad
+- How far along: building / peaking / fading, and time since it started
+- Market context (e.g. "market flat, BTC +0.3%")
+- Links: chart, and the coin's page on each exchange involved
+- Detection time, and update history
+
+Example Telegram rendering:
+
+```
+🔺 XYZ — unusual buying
+Volume 12× normal · Price +18% in 15 min
+Binance, Bybit, OKX · market flat (BTC +0.3%)
+Still building · started 15 min ago
+[Chart] [Binance] [Bybit]
+```
+
+### 7.4 Data and storage
+
+- Rolling statistics for live detection live in memory.
+- PostgreSQL stores one-minute price/volume history per pair and all detections and events. It is used to:
+- warm up each pair's "normal" quickly after a restart, and
+- replay past periods to tune thresholds toward the alert budget.
+
+### 7.5 Exchange connectivity
+
+Build on an existing Java exchange library where it is reliable (e.g. XChange and its streaming modules), and write direct WebSocket connections where it isn't.
+
+## 8. Decisions
+
+- Product is anomaly detection, not direction prediction.
+- Target user: occasional traders who miss moves.
+- Scope is all trading pairs on the chosen exchanges, not only meme coins.
+- Centralized exchanges only for v1. Exchanges are to be chosen for relevance, not limited to Binance/KuCoin.
+- Spot only for v1, structured so futures detection can be added later.
+- Drops are as important as rises.
+- Market-wide moves are reported as BTC/ETH alerts only. Coins that simply follow the market are not alerted.
+- v1 exchanges: Binance, Bybit, OKX, and one early-listing exchange (Gate or MEXC).
+- Alerts are independent of delivery channel. Telegram first, then a mobile app.
+- Broadcast: the same alerts for everyone.
+- Free for now.
+- Java + Spring Boot, starting from scratch.
+- Approach A.
+
+## 9. Proposed defaults (open to change)
+
+- Detection is relative to each pair's own baseline and to the market, not fixed percentage thresholds.
+- One event per coin, combining pairs and exchanges.
+- Telegram delivery is a channel posted to by a bot, not per-user bot chats.
+- An initial alert budget of about 5–15 a day, with thresholds tuned toward it.
+- Events are updated in place (edit or reply) rather than reposted.
+- WebSocket feeds over polling.
+- PostgreSQL for history and replay.
+- **The alert budget is a tuning target, not a hard cap.** Thresholds are tuned offline toward 5–15 a day. Live, if many events compete, the strongest go first. A truly exceptional event is never dropped for budget reasons. Updates to an existing event don't count against the budget.
+- **Pair scope:** all quote currencies (USDT, USDC, BTC, ETH, fiat), with prices converted to USD so quote-currency moves don't create false spikes. Excluded in v1: stablecoin-vs-stablecoin pairs (depegs are out of scope), and leveraged tokens (e.g. XYZUP/XYZDOWN).
+- **Speed target:** an alert goes out within about 60 seconds of a move becoming detectable.
+- **Pre-launch:** before going public, a few weeks of one-minute history are pulled from exchange APIs to warm up baselines and tune thresholds by replay, then the scanner runs on a private Telegram channel as a trial until alert volume and quality look right.
+
+## 10. Left to the builder
+
+- The exact statistical methods for "normal" and for spike detection (window lengths, measures such as z-scores or percentile ranks, minimum-liquidity floors for tiny pairs), provided they meet the goals and the alert budget.
+- Lifecycle rules for building / peaking / fading.
+- The grouping window for combining detections into events.
+- Internal queueing, threading and module layout within the Spring Boot app.
+- Hosting and deployment setup, provided it stays cheap and simple.
+- Handling of reconnects, exchange outages and data gaps, provided gaps never produce false alerts.
