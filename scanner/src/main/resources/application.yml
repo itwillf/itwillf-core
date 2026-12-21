@@ -1,0 +1,13 @@
+spring:
+  application:
+    name: itwillf-scanner
+
+# The scanner has no public HTTP; this port only serves Fly health checks.
+server:
+  port: ${PORT:8081}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health

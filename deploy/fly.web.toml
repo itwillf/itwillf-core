@@ -1,0 +1,28 @@
+# Public page, REST API and WebSocket (intent/intent.md, 7.6).
+# Deploy from the repository root: flyctl deploy . -c deploy/fly.web.toml
+app = "itwillf-web"
+primary_region = "fra" # Binance and Bybit refuse US IPs; stay in Europe.
+
+[build]
+  dockerfile = "web.Dockerfile"
+
+[deploy]
+  strategy = "rolling"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 2 # one machine keeps serving while the other is replaced
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/actuator/health"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "30s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
