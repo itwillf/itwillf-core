@@ -4,7 +4,7 @@ A live crypto market anomaly scanner. It watches spot markets on Binance and Byb
 reports unusual volume and price moves while they happen, on a public web page and a
 Telegram channel. It detects and describes; it never tells anyone to buy or sell.
 
-The design is in [intent/intent.md](intent/intent.md).
+The intent is in [intent/intent.md](intent/intent.md) and the design in [intent/spec.md](intent/spec.md).
 
 ## Layout
 
@@ -12,7 +12,7 @@ One repository, one Gradle build, two deployable apps.
 
 | Path | What it is |
 | --- | --- |
-| `intent/` | The product spec. |
+| `intent/` | The product intent and the design spec. |
 | `core/` | Plain Java: event model, detectors, exchange adapter interfaces. No Spring. |
 | `adapters/` | Exchange collectors, one subpackage per exchange (`binance`, `bybit`). |
 | `scanner/` | Spring Boot app: streams, detection, events, Telegram. Fly app `itwillf-scanner`. |
