@@ -176,6 +176,7 @@ While warming up, the new scanner detects but does not publish. A failed warm-up
 - (2026-12-21) Web stack: Spring Boot (MVC + plain WebSocket + Postgres LISTEN/NOTIFY) on the server, TypeScript + React + Vite for the page. See 7.7.
 - (2026-12-22) The web page shows more than Telegram: every unusual move over a quality bar, with the strongest (about 5–15 a day) marked as alerts and also sent to Telegram. This replaces "the same alerts" on both channels.
 - (2026-12-22) The scanner reads every trade on every pair. The build-level design is in [spec.md](spec.md), which wins where the two differ.
+- (2026-12-22) No pairs are excluded, new listings are covered from their first trades, Telegram updates are replies to the previous message, and launch is public with no private trial. These replace the matching defaults in section 9.
 
 ## 9. Proposed defaults (open to change)
 

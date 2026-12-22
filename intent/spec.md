@@ -2,7 +2,7 @@
 
 Date: 2026-12-22. Status: draft for approval. Built from [intent.md](intent.md).
 
-`intent.md` says what the product is for. This document says what to build. Where the two differ, this one wins; the differences are listed in section 14. Items marked **(call)** were settled while writing this spec, not decided by the maintainer, and are open to change. Numbers marked **(tune)** are starting values in configuration that replay and the trial will adjust.
+`intent.md` says what the product is for. This document says what to build. Where the two differ, this one wins; the differences are listed in section 14. Items marked **(call)** were settled while writing this spec, not decided by the maintainer, and are open to change. Numbers marked **(tune)** are starting values in configuration that replay and live running will adjust.
 
 ## 1. Intent
 
@@ -12,7 +12,7 @@ Occasional crypto traders usually hear about an unusual move the next day. ItWil
 
 **Goals**
 
-1. Watch all eligible spot pairs on Binance and Bybit (section 5.2), from the live trade stream.
+1. Watch every spot pair on Binance and Bybit, with no exclusions (section 5.2), from the live trade stream.
 2. Detect volume spikes and price moves, up and down, over windows of 10 s, 30 s, 1 min and 5 min, relative to each pair's own normal and to the market.
 3. Turn detections into one event per coin that is updated in place while it develops.
 4. Show every event that passes a quality bar on a public live page. Mark the strongest as alerts and also post those to a public Telegram channel, about 5–15 a day.
@@ -28,7 +28,8 @@ Occasional crypto traders usually hear about an unusual move the next day. ItWil
 - Java 21 and Spring Boot; TypeScript, React and Vite for the page; PostgreSQL.
 - Two Fly.io apps in `fra`: `itwillf-scanner` and `itwillf-web`. No US region, because the exchanges refuse US addresses.
 - Low cost and simple operation. One active scanner, scaled up rather than out.
-- **Running cost: at most $100 a month (call).** Expected: about $60–85, from the Basic managed database ($38 plus $0.28 per GB), two small web machines (about $8) and a scanner machine ($13–33), at [Fly's listed prices](https://docs.fly.io/about/pricing) on 2026-12-22, before traffic and the temporary test environment. If the design does not fit, shorten history retention first, then raise the minimum trading volume a pair needs to be watched.
+- **Running cost: aim for $30 a month or less (call).** The maintainer ruled out $100 on 2026-12-22 and has not set a figure. Expected: about $28, from the Developer managed database ($4), two 512 MB web machines (about $9) and a shared 2-CPU, 2 GB scanner (about $15). These are [Fly's listed prices](https://docs.fly.io/about/pricing) on 2026-12-22 with about 15% added for Frankfurt, before outbound traffic and the temporary test environment.
+- **The cost risk is scanner CPU.** A shared CPU may only use [6.25% of a core steadily](https://docs.fly.io/machines/cpu-performance). If the load test shows throttling, first make the code cheaper, then try more shared CPUs. A dedicated CPU costs about $38 instead of $15 and needs the maintainer's yes.
 - 1,000–3,000 pairs in v1, with room for 5,000.
 - A merged change reaches production with no manual step, after all tests pass.
 
@@ -77,18 +78,19 @@ Routing is one interface, `Router.recipients(event)`, returning "everyone" in v1
 
 ### 5.2 Which pairs, and which coin
 
-**Eligible:** every spot pair the exchange lists as trading, in any quote currency, except:
+**Every spot pair the exchange lists as trading is watched. Nothing is excluded** (decided 2026-12-22). That includes stablecoins, fiat currencies, leveraged tokens, wrapped and staked coins, and tokenized stocks.
 
-- pairs whose base is a stablecoin or a fiat currency;
-- leveraged tokens. Recognize them from exchange metadata or an explicit list, never from an `UP` or `DOWN` ending, which would also remove real coins such as JUP;
-- wrapped and staked versions of another coin (WBTC, WBETH and similar), which would duplicate its events **(call)**;
-- tokenized stocks (Bybit marks these with `symbolType` values such as `xstocks` and `mstocks`), because they follow stock-market hours, not crypto **(call)**.
+Some of these copy or belong with something else, so they are compared with the right thing instead of the whole crypto market **(call)**:
 
-The lists live in a versioned file, `core/src/main/resources/coins.yml`. Pair lists are refreshed every 10 minutes, and added or removed pairs are picked up without a restart. Symbols are untrusted text and may contain non-ASCII characters; encode them in URLs and escape them in output.
+- **Trackers.** Wrapped, staked and leveraged tokens are compared with the coin they track, times their leverage. When BTC moves, WBTC and a 3× BTC token moving as expected produce no extra events; WBTC breaking away from BTC does.
+- **Tokenized stocks** are compared with the median of the tokenized stocks (Bybit marks these with `symbolType` values such as `xstocks` and `mstocks`).
+- Everything else is compared with the crypto market, as in section 7.2.
 
-**Coin identity (call).** The same ticker can be a different coin on another exchange. A coin starts as `exchange + base ticker`. Two of them are joined automatically when their USD prices stay within 5% of each other for at least 10 minutes with trades on both sides. The decision is stored and is not undone by a later price gap. `coins.yml` can force a join, a split, or a rename such as a `1000X` multiplier, and overrides everything. Until they are joined, two entries appear as separate coins with the exchange named, for example "XYZ (Bybit)".
+The tracker list lives in a versioned file, `core/src/main/resources/coins.yml`. A token missing from it is still watched, as an ordinary coin. Do not guess trackers from an `UP` or `DOWN` ending, which would catch real coins such as JUP. Pair lists are refreshed every minute so new listings are picked up quickly, without a restart. Symbols are untrusted text and may contain non-ASCII characters; encode them in URLs and escape them in output.
 
-**USD conversion.** Prices and volumes are converted with live rates from the same exchange's own pairs. USDT, USDC and other listed dollar stablecoins count as 1 USD. If a rate is older than 60 seconds, pairs in that quote currency are not evaluated.
+**Coin identity (call).** The same ticker can be a different coin on another exchange. A coin starts as `exchange + base ticker`. Two of them are joined automatically when their USD prices stay within 5% of each other for at least 10 minutes with trades on both sides. The decision is stored and is not undone by a later price gap. `coins.yml` can force a join, a split, or a rename such as a `1000X` multiplier, and overrides everything. Until they are joined, two entries appear as separate coins with the exchange named, for example "XYZ (Bybit)". If both have an open event when they are joined, the older event continues and takes in the other, which closes with the reason "merged" and leaves the page.
+
+**USD conversion.** Prices and volumes are converted with live rates from the same exchange's own pairs. USDT, USDC and other listed dollar stablecoins count as 1 USD when they are the quote currency. When they are the base, their own pair price is used, so a stablecoin losing its peg is detected. When a pair is itself the source of its quote currency's rate, such as USDT/TRY, its price is scored in the quote currency and the headline names the pair. If a rate is older than 60 seconds, pairs in that quote currency are not evaluated.
 
 ## 6. Collecting
 
@@ -135,7 +137,15 @@ A second with no trades on a healthy connection is a real zero. A second inside 
 
 For each pair and window, keep the distribution of price change and of volume over the past 24 hours, using robust measures (median and median absolute deviation) and the mean for the "N× usual" figure. The most recent 15 minutes are left out so a move does not become its own normal. Compact histograms keep memory bounded.
 
-A pair needs 6 hours of history before it can open an event and 24 hours before it can become an alert **(call)**. This keeps routine first-day listing swings out of Telegram.
+**New listings are eligible at once**, on the page and on Telegram (decided 2026-12-22: no waiting period). With under 24 hours of trading there is little or no own normal, so **(call)**:
+
+- The normal starts as that of typical coins and shifts steadily to the coin's own over its first 24 hours. The 15-minute exclusion shrinks to the length of the window being scored.
+- A window counts only if it lies wholly after the pair's first trade. The opening price is a starting point, not a move.
+- In the first hour only price can open an event, and "N× usual" is not shown, because there is no usual yet.
+- The $250,000 minimum in section 7.2 applies to the volume traded since listing.
+- The event says so: "New listing · trading for 12 min".
+
+**A pair new to us is not a new listing.** On first start, or when an exchange is added, one-minute candles are backfilled before that exchange's pairs are evaluated. Normals for the 10 s and 30 s windows are estimated from the one-minute normal until 24 hours of 10-second history exist. Use the exchange's listing time, or its first candle, to tell the two cases apart.
 
 ### 7.2 Detectors
 
@@ -144,7 +154,7 @@ Each second, for every pair and window:
 - **Price score** = (pair's change − market's change) ÷ the largest of: the pair's normal spread, the spread across all coins right now, and a fixed floor.
 - **Volume score** = the same calculation on the logarithm of volume compared with usual.
 
-"Market's change" is the median across liquid coins. The two market terms do the noise control: when everything falls together, no single coin stands out, and in a volatile market the bar rises by itself.
+"Market's change" is the median across liquid coins, or the tracked coin or stock group from section 5.2. The two market terms do the noise control: when everything falls together, no single coin stands out, and in a volatile market the bar rises by itself.
 
 **BTC and ETH** are scored against their own normal only, with no market subtraction. A market-wide move therefore shows up as BTC and/or ETH. A broad altcoin move without BTC or ETH produces no event in v1; this is an accepted limit.
 
@@ -181,13 +191,13 @@ All detections on a coin feed one event. Its strength is the larger of its price
 
 An event with a price move is judged on price alone, and one without is judged on volume. A pump collapsing on record volume is therefore fading, not building. A volume-only event that gains a price move switches to price.
 
-A fading event returns to building if it makes a new extreme. If the same coin moves again in the same direction within 30 minutes of "over", the event reopens instead of starting a new one, with no second Telegram message. Giving back a move, however sharply, is that event fading, not a new one. An opposite event opens only once the price passes back through the event's starting price **and** the move beyond that starting price meets the detection minimums by itself; the first event then closes. The same rule applies for 30 minutes after an event is over.
+A fading event returns to building if it makes a new extreme. If the same coin moves again in the same direction within 30 minutes of "over", the event reopens instead of starting a new one, and Telegram gets a reply rather than a new alert. Giving back a move, however sharply, is that event fading, not a new one. An opposite event opens only once the price passes back through the event's starting price **and** the move beyond that starting price meets the detection minimums by itself; the first event then closes. The same rule applies for 30 minutes after an event is over.
 
 The start is the beginning of the window that first detected the move, and stays fixed. Price change is measured from the price at that start. If data is lost during an event, it is shown as "data interrupted" and its phase is frozen; after 5 minutes without data it closes with that reason.
 
 ### 7.5 Event record
 
-`id`, `revision`, `coin`, `level`, `phase`, `direction` (up, down, none), `headline`, `startedAt`, `detectedAt`, `alertedAt`, `updatedAt`, `endedAt`, `endReason`, `priceChangePct`, `peakPriceChangePct`, `volumeMultiple`, `windowSeconds`, `buySharePct`, `strength`, `venues` (exchange, pair, price change, volume multiple, link), `market` (median change, BTC change, ETH change over the event), `chartUrl`, `dataInterrupted`.
+`id`, `revision`, `coin`, `level`, `phase`, `direction` (up, down, none), `headline`, `startedAt`, `detectedAt`, `alertedAt`, `updatedAt`, `endedAt`, `endReason`, `priceChangePct`, `peakPriceChangePct`, `volumeMultiple`, `windowSeconds`, `buySharePct`, `strength`, `venues` (exchange, pair, price change, volume multiple, link), `market` (median change, BTC change, ETH change over the event), `chartUrl`, `listedAt` (for new listings), `dataInterrupted`.
 
 Every change writes a new revision. Revisions are one global increasing number, assigned by the single active publisher. Small numeric changes are written at most every 2 seconds per event; phase and level changes are written at once.
 
@@ -242,14 +252,15 @@ Describes unusual activity. Not financial advice.   Telegram · GitHub
 - Loading order: open the WebSocket and hold its messages, fetch the list, then apply held messages. A higher revision always wins. On reconnect, use backoff and then `sinceRevision`.
 - Works at 360 px width and with a keyboard, respects reduced motion, and becomes usable within 2.5 s on a mid-range phone over 4G.
 
-A setting, `PUBLIC_EVENTS`, keeps today's placeholder page in place, and the event API closed, until launch **(call)**. During the trial, opening the site with a secret preview key sets a cookie that unlocks the real page, the API and the WebSocket. The maintainer, the load test and the timing checks use it.
+The page is public from the first release that has real detections (section 12), replacing today's placeholder. Test events never appear on the public site.
 
 ## 9. Telegram
 
-- One message per alert, updated by editing it. No replies in v1, because each reply would notify everyone again **(call)**.
-- Edit when the phase changes or the figures change by 20% or more, at most every 30 s per message. The final edit reads, for example, "Over · peaked at +22%, lasted 19 min".
-- Telegram asks bots to stay near [one message a second per chat](https://core.telegram.org/bots/faq). Keep one queue with new alerts ahead of edits, collapse waiting edits for the same event, and obey `retry_after`.
-- The send is recorded as `sending` before the call and `sent` with the message id after. If the result is unknown (a timeout or a crash), it is **not** retried: a rare missing message is better than a duplicate **(call)**. The page still shows the event.
+- One new message per alert. Later updates are posted as **replies**, each to the previous message about the same event, so the move reads as a thread (decided 2026-12-22). Messages are not edited.
+- A reply is sent when the move has grown by half since the last message, when it starts fading, when it moves again after fading or ending, and when it is over. For example: "Over · peaked at +22%, lasted 19 min" **(call)**.
+- Replies are sent without a notification sound, at most one a minute per event apart from the last, so followers are only pinged by new alerts **(call)**.
+- Telegram asks bots to stay near [one message a second per chat](https://core.telegram.org/bots/faq). Keep one queue with new alerts ahead of replies, send only the newest waiting reply for an event, and obey `retry_after`.
+- The send is recorded as `sending` before the call and `sent` with the message id after. If the result is unknown (a timeout or a crash), it is **not** retried: a rare missing message is better than a duplicate **(call)**. The page still shows the event. A later reply goes to the last message known to be sent; if the alert itself is unknown, no replies follow.
 - An alert that could not be sent within 2 minutes of `alertedAt` is skipped, so nobody gets a late alert presented as new.
 - The bot token and channel id are Fly secrets.
 
@@ -258,18 +269,26 @@ A setting, `PUBLIC_EVENTS`, keeps today's placeholder page in place, and the eve
 | Table | Purpose | Kept |
 | --- | --- | --- |
 | `event` | latest state of each event, indexed by revision | 1 year |
-| `event_revision` | every revision, for update history and tuning | 90 days |
-| `telegram_message` | event id (unique), state, message id, last content | 1 year |
-| `bar_chunk` | price and volume history | 10 s bars 14 days, 1 min bars 90 days |
+| `event_revision` | phase and level changes, plus one sample a minute, for update history and tuning | 30 days |
+| `telegram_message` | one row per message: event id and revision (unique together), state, message id | 1 year |
+| `bar_chunk` | price and volume history | 10 s bars 3 days, 1 min bars 30 days |
 | `coin_link` | coin identity decisions | forever |
 | `scanner_status` | heartbeat, per-exchange state, pair count | latest only |
 | `publisher` | current publisher number (section 11.1) | latest only |
 
-**History is stored in 10-second bars as well as the one-minute bars in `intent.md`**, because one-minute data cannot show what a normal 10 or 30 seconds looks like. A `bar_chunk` row holds one exchange and one period (one minute of 10 s bars, or one hour of 1 min bars) as a compressed block for all pairs, including which pairs had gaps. That is a few thousand rows a day instead of millions. Rough estimate: 100–250 MB a day; measure in the load test and shorten retention if needed.
+**History is stored in 10-second bars as well as the one-minute bars in `intent.md`**, because one-minute data cannot show what a normal 10 or 30 seconds looks like. A `bar_chunk` row holds one exchange and one period (one minute of 10 s bars, or one hour of 1 min bars) as a compressed block for all pairs, including which pairs had gaps. That is a few thousand rows a day instead of millions. Rough estimate: 100–250 MB a day; measure it in the load test.
 
-Rows are unique by exchange, resolution and start, and inserting twice is harmless. The database is Fly Managed Postgres in `fra`. Schema changes must work with both the previous and the new version of each app.
+Rows are unique by exchange, resolution and start, and inserting twice is harmless. The database is Fly Managed Postgres in `fra`, on the [Developer plan](https://docs.fly.io/postgres): 256 MB of memory, at most 5 GB of storage and 20 connections, with failover and a daily backup. This shapes the design:
 
-LISTEN, the publisher lock and migrations use the direct database address, not the pooled one ([Fly docs](https://docs.fly.io/postgres/client-configuration.md)).
+- Expected use is about 2–3 GB. A cleanup job deletes the oldest bars first if the database passes 3.5 GB, and never deletes events for space.
+- Connections are budgeted: at most 3 per scanner and 3 per web machine, so two scanners and four web machines fit during a deploy, with 2 left for migrations.
+- There is no point-in-time restore. Losing the database could lose up to a day of event history. Bars are backfilled again from the exchanges.
+- The plan pauses only when nothing is connected, which never happens here.
+- Moving to the Basic plan ($38) later changes only the connection settings.
+
+Schema changes must work with both the previous and the new version of each app.
+
+The Developer plan has no connection pooler. If a plan with one is used later, LISTEN, the publisher lock and migrations must use the direct address ([Fly docs](https://docs.fly.io/postgres/client-configuration.md)).
 
 ## 11. Running it
 
@@ -302,9 +321,8 @@ Production is the only permanent environment. Load and handover tests run in a t
 These must exist before build step 2, except Telegram, which is needed by step 5. The first three need the maintainer's accounts:
 
 - the two Fly apps and a deploy token that covers both;
-- the production database, with its direct and pooled addresses stored as Fly secrets;
-- a Telegram bot, a private trial channel and the public channel;
-- the preview key.
+- the production database, with its address stored as a Fly secret;
+- a Telegram bot and the public channel.
 
 ### 11.5 Watching the scanner
 
@@ -315,39 +333,41 @@ Structured logs, and metrics for trades per second, feed delay, late and lost tr
 **Automated**
 
 - Unit tests in `core` with a fake clock: bars, gaps, scores, both bars, every phase change, wording.
-- Scenario tests from generated trades: single-coin pump; drop; volume without price; single stray print; pump that collapses on high volume (one event, fading); pump that falls through its start (two events); steadily delayed feed (no lost volume); whole market −8% (only BTC and/or ETH events); a disconnect and reconnect (no event); same ticker for two different coins (two events).
+- Scenario tests from generated trades: single-coin pump; drop; volume without price; single stray print; pump that collapses on high volume (one event, fading); pump that falls through its start (two events); steadily delayed feed (no lost volume); whole market −8% (only BTC and/or ETH events); a disconnect and reconnect (no event); same ticker for two different coins (two events); a new listing that jumps minutes after opening (one event, marked as new); WBTC following BTC (no extra event) and breaking away from it (one event).
 - Adapter contract tests against a local fake server using recorded messages, including disconnect, duplicates, missing ids and non-ASCII symbols. CI never calls a real exchange.
 - `store`, `scanner` and `web` against real PostgreSQL with Testcontainers, including two scanners competing for the lock and a stale one trying to write.
-- A fake Telegram server covering rate limits, timeouts and edits.
+- A fake Telegram server covering rate limits, timeouts and reply threads.
 - Playwright: a new event appears live; an update changes its row; the page recovers missed updates after a dropped connection; the delayed state appears.
 
 **Replay.** A scanner command runs stored history through `core` and reports events and alerts per day for given settings. Replay of 10 s bars tests all windows but checks the 10 s window only on 10-second steps, so it slightly undercounts compared with live. One-minute bars test only the 1 and 5 minute windows.
 
-**Before launch**
+**Launch is public straight away, with no private trial** (decided 2026-12-22). The page goes live with build step 3 and Telegram with step 5. These run first, as part of the build:
 
-1. Load test on the chosen machine size: 3,000 pairs at 5,000 trades a second for an hour, with a one-minute burst of 20,000, and no lost trades. These rates are assumptions; replace them with twice the peak measured during the trial if that is higher. Then fix the machine size.
-2. Backfill 30 days of one-minute candles to choose first settings. Bybit candles carry no buy/sell split, so buyer share stays empty for backfilled data.
-3. Private trial with a private Telegram channel and `PUBLIC_EVENTS` off. Collect at least 14 days of 10-second history, then tune.
+1. Load test on the chosen machine size: 3,000 pairs at 5,000 trades a second for an hour, with a one-minute burst of 20,000, and no lost trades, no CPU throttling, and at most half the CPU burst balance used. These rates are assumptions; replace them with twice the measured peak once real traffic is known. Then fix the machine size, within the cost target in section 3.
+2. Backfill 30 days of one-minute candles and choose the first settings by replay, aiming for the targets in section 7.3. Bybit candles carry no buy/sell split, so buyer share stays empty for backfilled data.
 
-**Accepted when**, over 7 days in a row of the trial:
+The first settings are informed guesses, especially for the 10 s and 30 s windows, so early alert volume may be off. Settings are tuned in public: review them after 3 days, after 14 days (replaying the 10-second history still kept), and whenever a week falls outside the target.
+
+**v1 is accepted when**, over 7 days in a row of public running:
 
 - the median day has 5–15 alerts;
 - 95% of events reach a connected page within 5 s, and 95% of alerts reach Telegram within 15 s, counted from the exchange time of the trade that first met the detection conditions;
 - no event was caused by a gap, reconnect or deploy, and no alert was sent twice;
 - at least one scanner and one web deploy happened, with the page answering throughout and publishing paused for less than 10 s;
-- 2,000 simulated open pages per web machine receive updates within the target;
-- the maintainer has read the week's alerts and is happy with their quality. Going public is the maintainer's decision.
+- the maintainer is happy with the quality of the alerts.
+
+Separately, in the temporary environment, 2,000 simulated open pages per web machine receive updates within the target.
 
 ## 13. Build order
 
 Each step works and can be merged on its own.
 
-1. `store`, the event record, and the web app and page fed by test events.
+1. `store`, the event record, and the web app and page fed by test events, outside production only.
 2. Binance adapter, bars and history.
-3. Detection, events, replay.
+3. Backfill, detection, events, replay. The page goes public here.
 4. Bybit adapter and coin identity.
 5. Telegram, publisher lock and handover, pipeline changes.
-6. Load test on the finished system, backfill, trial, launch.
+6. Load test on the finished system, tuning, acceptance.
 
 Run a first load test of the bars alone at the end of step 2, so a machine that is too small or too expensive shows up early.
 
@@ -360,4 +380,7 @@ Run a first load test of the bars alone at the end of step 2, so a machine that 
 - Catch-up after a reconnect uses a revision number, not an event id.
 - The publisher lock is backed by a publisher number, so a scanner that lost the lock cannot write.
 - Direct WebSocket clients are the default instead of XChange.
-- Tokenized stocks and wrapped or staked coins are excluded.
+- Nothing is excluded. `intent.md` left out stablecoin pairs and leveraged tokens.
+- New listings are eligible immediately.
+- Telegram updates are replies, never edits.
+- There is no private trial before launch.
