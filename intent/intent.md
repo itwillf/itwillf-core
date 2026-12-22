@@ -174,6 +174,8 @@ While warming up, the new scanner detects but does not publish. A failed warm-up
 - (2026-12-21) v1 starts with Binance and Bybit spot. OKX, Gate/MEXC and futures come later, possibly as feature requests.
 - (2026-12-21) Hosting: Fly.io in a European region, as two apps from one codebase: a **scanner** app (collectors, detection, events, Telegram) and a **web** app (page, API, WebSocket). The page must never go down when scanner logic changes or an exchange is added.
 - (2026-12-21) Web stack: Spring Boot (MVC + plain WebSocket + Postgres LISTEN/NOTIFY) on the server, TypeScript + React + Vite for the page. See 7.7.
+- (2026-12-22) The web page shows more than Telegram: every unusual move over a quality bar, with the strongest (about 5–15 a day) marked as alerts and also sent to Telegram. This replaces "the same alerts" on both channels.
+- (2026-12-22) The scanner reads every trade on every pair. The build-level design is in [spec.md](spec.md), which wins where the two differ.
 
 ## 9. Proposed defaults (open to change)
 
