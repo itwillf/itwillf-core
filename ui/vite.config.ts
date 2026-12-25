@@ -5,6 +5,10 @@ import react from '@vitejs/plugin-react'
 // web app on :8080. In production both share one origin, so no proxy is needed.
 export default defineConfig({
   plugins: [react()],
+  // Two pages: the placeholder, and the live page that web serves at / when itwillf.live is true.
+  build: {
+    rolldownOptions: { input: ['index.html', 'live.html'] },
+  },
   test: {
     include: ['src/**/*.test.{ts,tsx}'],
   },

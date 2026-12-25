@@ -33,7 +33,10 @@ val buildUi by tasks.registering(Exec::class) {
     workingDir = uiDir.asFile
     commandLine(npm, "run", "build")
     inputs.dir(uiDir.dir("src"))
-    inputs.files(uiDir.file("index.html"), uiDir.file("package.json"), uiDir.file("vite.config.ts"))
+    inputs.dir(uiDir.dir("public"))
+    inputs.files(
+        uiDir.file("index.html"), uiDir.file("live.html"),
+        uiDir.file("package.json"), uiDir.file("vite.config.ts"))
     outputs.dir(uiDir.dir("dist"))
 }
 
