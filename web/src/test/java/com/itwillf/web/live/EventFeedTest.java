@@ -238,6 +238,34 @@ class EventFeedTest {
     }
 
     @Test
+    void sinceAnswersAtOnceWhileTheDatabaseCannotBeRead(CapturedOutput output) {
+        publish(3);
+        start(SHORT, NEVER);
+
+        TestDatabase.cutOff(url);
+        try {
+            await().atMost(Duration.ofSeconds(10))
+                    .until(() -> output.getAll().contains("Cannot follow the database"));
+
+            long started = System.nanoTime();
+            EventsReply behind = feed.since(2);
+
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(200));
+            assertThat(behind.reset()).isTrue();
+            assertThat(behind.events()).hasSize(3);
+        } finally {
+            TestDatabase.restore(url);
+        }
+
+        await().atMost(Duration.ofSeconds(10))
+                .until(() -> output.getAll().contains("Following the database again"));
+        // Read from the database: memory could answer a caller that is behind only with a reset.
+        EventsReply changes = feed.since(2);
+        assertThat(changes.reset()).isFalse();
+        assertThat(changes.events()).extracting(StoredEvent::revision).containsExactly(3L);
+    }
+
+    @Test
     void survivesAStoreFailure() {
         start(SHORT, NEVER);
         sql("alter table scanner_status rename to hidden");

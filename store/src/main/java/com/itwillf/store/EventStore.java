@@ -88,16 +88,18 @@ public final class EventStore {
     static <T> T inTransaction(DataSource dataSource, Work<T> work) {
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
-            boolean committed = false;
             try {
                 T result = work.run(connection);
                 connection.commit();
-                committed = true;
                 return result;
-            } finally {
-                if (!committed) {
+            } catch (Throwable failure) {
+                // On a broken connection the rollback fails too, and must not replace the cause.
+                try {
                     connection.rollback();
+                } catch (SQLException | RuntimeException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
                 }
+                throw failure;
             }
         } catch (SQLException e) {
             throw new StoreException(e);

@@ -8,18 +8,22 @@ import com.itwillf.core.status.ScannerStatus;
 import com.itwillf.store.testing.EventSamples;
 import com.itwillf.store.testing.TestDatabase;
 import com.zaxxer.hikari.HikariDataSource;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.postgresql.PGConnection;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class EventStoreTest {
@@ -48,6 +52,42 @@ class EventStoreTest {
     void eachClaimTakesTheNextPublisherNumber() {
         assertEquals(1, store.claim().number());
         assertEquals(2, store.claim().number());
+    }
+
+    @Test
+    void aFailingRollbackDoesNotHideTheFailureThatCausedIt() {
+        var rollbackFailure = new SQLException("the connection is gone");
+        Connection broken = fake(Connection.class, method -> {
+            if (method.equals("rollback")) {
+                throw rollbackFailure;
+            }
+            return null;
+        });
+        DataSource dataSource = fake(DataSource.class, method -> broken);
+        var sqlFailure = new SQLException("the statement failed");
+        var bug = new IllegalStateException("a bug");
+
+        var wrapped = assertThrows(StoreException.class, () -> EventStore.inTransaction(dataSource, connection -> {
+            throw sqlFailure;
+        }));
+        var unwrapped = assertThrows(IllegalStateException.class,
+                () -> EventStore.inTransaction(dataSource, connection -> {
+                    throw bug;
+                }));
+
+        assertSame(sqlFailure, wrapped.getCause());
+        assertSame(bug, unwrapped);
+        assertArrayEquals(new Throwable[] {rollbackFailure}, sqlFailure.getSuppressed());
+        assertArrayEquals(new Throwable[] {rollbackFailure}, bug.getSuppressed());
+    }
+
+    private interface Calls {
+        Object call(String method) throws SQLException;
+    }
+
+    private static <T> T fake(Class<T> type, Calls calls) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type},
+                (proxy, method, args) -> calls.call(method.getName())));
     }
 
     @Test

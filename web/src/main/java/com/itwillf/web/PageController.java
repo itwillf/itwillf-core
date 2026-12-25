@@ -20,8 +20,10 @@ class PageController {
 
     private final Resource page;
 
-    PageController(@Value("${itwillf.live:false}") boolean live) {
-        page = new ClassPathResource(live ? "static/live.html" : "static/index.html");
+    // A string, read as @LiveOnly reads it: a boolean would also take yes, on and 1, and show the
+    // live page without the API it needs.
+    PageController(@Value("${itwillf.live:false}") String live) {
+        page = new ClassPathResource("true".equalsIgnoreCase(live) ? "static/live.html" : "static/index.html");
     }
 
     @GetMapping("/")

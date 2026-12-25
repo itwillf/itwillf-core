@@ -59,6 +59,8 @@ final class EventFeed implements SmartLifecycle {
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
 
     private volatile Snapshot snapshot;
+    /** Set while the feed's thread cannot read the store. */
+    private volatile boolean readFailing;
 
     // Written by the feed's thread only.
     private String announcedScannerJson;
@@ -106,8 +108,15 @@ final class EventFeed implements SmartLifecycle {
      * What changed after {@code revision}. A reset, carrying the latest list, if that is more than
      * 200 events or the caller is ahead of the database. Read from the database, not from memory,
      * because the caller may have come from a machine that was slightly ahead of this one.
+     * While the database cannot be read, answered from memory.
      */
     EventsReply since(long revision) {
+        Snapshot known = snapshot;
+        if (readFailing && known != null) {
+            // At once: a request waiting for a connection holds its thread, and enough of them
+            // leave none to answer the health check.
+            return fromMemory(known, revision);
+        }
         try {
             long current = store.currentRevision();
             if (revision <= current) {
@@ -126,10 +135,14 @@ final class EventFeed implements SmartLifecycle {
             if (current == null) {
                 throw e;
             }
-            return revision >= current.revision()
-                    ? new EventsReply(revision, false, List.of())
-                    : new EventsReply(current.revision(), true, current.latest());
+            return fromMemory(current, revision);
         }
+    }
+
+    private static EventsReply fromMemory(Snapshot current, long revision) {
+        return revision >= current.revision()
+                ? new EventsReply(revision, false, List.of())
+                : new EventsReply(current.revision(), true, current.latest());
     }
 
     /** The status as of now: the scanner's last known record and the server's time. */
@@ -176,7 +189,6 @@ final class EventFeed implements SmartLifecycle {
      */
     private void follow(ChangeListener listener) {
         boolean failed = false; // in the last round, to listen or to read
-        boolean readFailing = false;
         boolean listenReported = false;
         try (listener) {
             while (changes == listener) {

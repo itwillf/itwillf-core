@@ -55,6 +55,23 @@ class PageControllerTest {
         assertThat(page.headers().firstValue("Cache-Control")).contains("no-cache");
     }
 
+    /** The API exists only for true, so anything else must not show the page that needs it. */
+    @Test
+    void onlyTrueInAnyCaseMakesThePageLive() throws Exception {
+        for (String value : new String[] {"yes", "on", "1"}) {
+            start("--itwillf.live=" + value);
+
+            assertThat(get("/").body()).as(value).contains("Coming soon");
+            assertThat(get("/api/status").statusCode()).as(value).isEqualTo(404);
+            app.close();
+        }
+
+        start("--itwillf.live=TRUE", "--itwillf.database-url=" + TestDatabase.freshUrl());
+
+        assertThat(get("/").body()).contains("id=\"live\"");
+        assertThat(get("/api/status").statusCode()).isNotEqualTo(404);
+    }
+
     @Test
     void otherAddressesOfThePageRedirect() throws Exception {
         start();
