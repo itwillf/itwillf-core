@@ -6,6 +6,9 @@ primary_region = "fra" # Binance and Bybit refuse US IPs; stay in Europe.
 [build]
   dockerfile = "web.Dockerfile"
 
+[env]
+  ITWILLF_LIVE = "false" # no database in production yet
+
 [deploy]
   strategy = "rolling"
 

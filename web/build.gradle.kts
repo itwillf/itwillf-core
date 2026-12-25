@@ -5,10 +5,12 @@ plugins {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":store"))
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-websocket")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     testImplementation("org.springframework.boot:spring-boot-starter-test")
+    testImplementation(testFixtures(project(":store")))
 }
 
 // Build the React page and package it as static resources, so page, API and
