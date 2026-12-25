@@ -37,6 +37,18 @@ val buildUi by tasks.registering(Exec::class) {
     outputs.dir(uiDir.dir("dist"))
 }
 
+val testUi by tasks.registering(Exec::class) {
+    dependsOn(npmCi)
+    workingDir = uiDir.asFile
+    commandLine(npm, "test")
+}
+
+if (!skipUi) {
+    tasks.check {
+        dependsOn(testUi)
+    }
+}
+
 tasks.processResources {
     if (!skipUi) {
         dependsOn(buildUi)
