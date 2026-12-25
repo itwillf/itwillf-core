@@ -16,5 +16,7 @@ export default defineConfig({
     // Answers 503 until the app has read the database.
     url: 'http://localhost:8080/api/status',
     timeout: 180_000,
+    // Playwright drops it by default, and the app's log is what explains a failed run on CI.
+    stdout: 'pipe',
   },
 })

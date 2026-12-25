@@ -2,14 +2,10 @@
 // Times are ISO-8601 text and percentages plain percent: 18 means +18%.
 
 export const LEVELS = ['move', 'alert'] as const
-export const PHASES = ['building', 'peaking', 'fading', 'over'] as const
 export const DIRECTIONS = ['up', 'down', 'none'] as const
-export const END_REASONS = ['quiet', 'opposite_move', 'merged', 'data_lost'] as const
 
 export type Level = (typeof LEVELS)[number]
-export type Phase = (typeof PHASES)[number]
 export type Direction = (typeof DIRECTIONS)[number]
-export type EndReason = (typeof END_REASONS)[number]
 
 export interface Venue {
   exchange: string
@@ -31,7 +27,8 @@ export interface LiveEvent {
   revision: number
   coin: string
   level: Level
-  phase: Phase
+  /** building, peaking, fading or over; shown as it comes, so a new one needs no new page. */
+  phase: string
   direction: Direction
   headline: string
   startedAt: string
@@ -39,7 +36,8 @@ export interface LiveEvent {
   alertedAt: string | null
   updatedAt: string
   endedAt: string | null
-  endReason: EndReason | null
+  /** quiet, opposite_move, merged or data_lost. The page acts on merged only. */
+  endReason: string | null
   priceChangePct: number
   peakPriceChangePct: number
   volumeMultiple: number | null

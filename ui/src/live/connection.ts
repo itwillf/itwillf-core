@@ -1,9 +1,7 @@
 import { applyEvent, applyReply, applyStatus, emptyState, type LiveState } from './state'
 import {
   DIRECTIONS,
-  END_REASONS,
   LEVELS,
-  PHASES,
   type EventsReply,
   type LiveEvent,
   type ServerMessage,
@@ -143,11 +141,12 @@ export class LiveConnection {
           return
         }
         state = applyReply(this.state, reply)
-        // The page may properly be ahead of the hello, but behind it there is still a gap.
-        if (!reply.reset && state.revision < helloRevision) {
-          this.state = state
-          throw new Error('The list is behind the socket')
-        }
+      }
+      // The page may properly be ahead of the hello, but behind it there is still a gap, even
+      // after a reset: that list too can come from a machine that is behind.
+      if (state.revision < helloRevision) {
+        this.state = state
+        throw new Error('The list is behind the socket')
       }
       this.state = this.held.reduce(applyEvent, state)
       this.held = []
@@ -188,7 +187,7 @@ export class LiveConnection {
 }
 
 // What follows checks what the server sent. A newer server may send what this page does not
-// know; that is left out rather than allowed to break the page.
+// know; that must neither break the page nor hide an event.
 
 /** Null for a message to ignore. A hello counts even if its status or revision does not. */
 function parseMessage(data: unknown): ServerMessage | { type: 'hello'; revision: number; status: null } | null {
@@ -208,8 +207,9 @@ function parseMessage(data: unknown): ServerMessage | { type: 'hello'; revision:
   if (type === 'status' && isStatus(status)) {
     return { type, status }
   }
-  if (type === 'event' && isEvent(event)) {
-    return { type, event }
+  if (type === 'event') {
+    const parsed = parseEvent(event)
+    return parsed && { type, event: parsed }
   }
   return null
 }
@@ -218,26 +218,61 @@ function parseReply(reply: unknown): EventsReply {
   if (!isObject(reply) || !isNumber(reply.revision) || !Array.isArray(reply.events)) {
     throw new Error('Not a list of events')
   }
-  return { revision: reply.revision, reset: reply.reset === true, events: reply.events.filter(isEvent) }
+  const events = reply.events.map(parseEvent).filter((e) => e !== null)
+  return { revision: reply.revision, reset: reply.reset === true, events }
 }
 
+/** The fields that may be null. One that is missing is read as null. */
+const NULLABLE = ['alertedAt', 'endedAt', 'endReason', 'volumeMultiple', 'buySharePct', 'market', 'listedAt']
+const NULLABLE_IN_VENUE = ['volumeMultiple']
+const NULLABLE_IN_MARKET = ['medianChangePct', 'btcChangePct', 'ethChangePct']
+
+/** Null for what is not an event. An unknown level reads as move, an unknown direction as none. */
+function parseEvent(received: unknown): LiveEvent | null {
+  if (!isObject(received)) {
+    return null
+  }
+  const filled = withNulls(NULLABLE, received) as Record<string, unknown>
+  const { venues, market } = filled
+  const e = {
+    ...filled,
+    venues: Array.isArray(venues) ? venues.map((v) => withNulls(NULLABLE_IN_VENUE, v)) : venues,
+    market: withNulls(NULLABLE_IN_MARKET, market),
+  }
+  if (!isEvent(e)) {
+    return null
+  }
+  return {
+    ...e,
+    level: LEVELS.find((level) => level === e.level) ?? 'move',
+    direction: DIRECTIONS.find((direction) => direction === e.direction) ?? 'none',
+  }
+}
+
+/** An object with null for each of the keys it lacks; anything else as it is. */
+function withNulls(keys: string[], value: unknown): unknown {
+  return isObject(value) ? { ...Object.fromEntries(keys.map((key) => [key, null])), ...value } : value
+}
+
+type ReceivedEvent = Omit<LiveEvent, 'level' | 'direction'> & { level: string; direction: string }
+
 /** Every field of LiveEvent: the page renders them, and a wrong type there would blank it. */
-function isEvent(e: unknown): e is LiveEvent {
+function isEvent(e: unknown): e is ReceivedEvent {
   return (
     isObject(e) &&
     isString(e.id) &&
     isNumber(e.revision) &&
     isString(e.coin) &&
-    isOneOf(LEVELS, e.level) &&
-    isOneOf(PHASES, e.phase) &&
-    isOneOf(DIRECTIONS, e.direction) &&
+    isString(e.level) &&
+    isString(e.phase) &&
+    isString(e.direction) &&
     isString(e.headline) &&
     isTime(e.startedAt) &&
     isTime(e.detectedAt) &&
     orNull(isTime, e.alertedAt) &&
     isTime(e.updatedAt) &&
     orNull(isTime, e.endedAt) &&
-    orNull((r) => isOneOf(END_REASONS, r), e.endReason) &&
+    orNull(isString, e.endReason) &&
     isNumber(e.priceChangePct) &&
     isNumber(e.peakPriceChangePct) &&
     orNull(isNumber, e.volumeMultiple) &&
@@ -289,7 +324,7 @@ function isStatus(s: unknown): s is Status {
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function isString(value: unknown): value is string {
@@ -308,11 +343,7 @@ function isTime(value: unknown): boolean {
   return isString(value) && !Number.isNaN(Date.parse(value))
 }
 
-/** Null, or what the check accepts. A missing field is neither: the server writes its nulls. */
+/** Null, or what the check accepts. */
 function orNull(check: (value: unknown) => boolean, value: unknown): boolean {
   return value === null || check(value)
-}
-
-function isOneOf(values: readonly string[], value: unknown): boolean {
-  return isString(value) && values.includes(value)
 }

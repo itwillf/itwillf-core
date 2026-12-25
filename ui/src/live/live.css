@@ -54,5 +54,5 @@
   .row.new { animation: arrived 2s ease-out; }
 }
 @keyframes arrived {
-  from { background: rgb(255 90 60 / 35%); }
+  from { background: rgb(255 90 60 / 30%); }
 }

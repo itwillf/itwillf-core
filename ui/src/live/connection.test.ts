@@ -327,10 +327,6 @@ test('ignores messages it does not understand', async () => {
     { type: 'status', status: { serverTime: 'soon', scanner: null } },
     { type: 'status', status: { ...status, scanner: { heartbeatAt: status.serverTime } } },
     push(null),
-    push(event('a', 2, { level: 'siren' as never })),
-    push(event('a', 2, { phase: 'exploding' as never })),
-    push(event('a', 2, { direction: 'sideways' as never })),
-    push(event('a', 2, { endReason: 'bored' as never })),
     push(event('a', 2, { startedAt: 'yesterday' })),
     push(event('a', 2, { venues: [null] as never })),
     push({ ...event('a', 2), headline: undefined }),
@@ -351,7 +347,7 @@ test('leaves out of a reply only the events it does not understand', async () =>
   const t = setUp()
   t.socket().receive(hello(3))
 
-  await t.answer(reply(3, [event('a', 2), event('b', 3, { phase: 'exploding' as never })]))
+  await t.answer(reply(3, [event('a', 2), event('b', 3, { startedAt: 'yesterday' })]))
 
   expect(t.ids()).toEqual(['a'])
   expect(t.seen.connected).toBe(true)
@@ -425,14 +421,17 @@ const nullableNested = ['venue.volumeMultiple', 'market.medianChangePct', 'marke
 /** Every declared field in turn: absent, wrongly typed, and null where the type does not allow it. */
 const broken: [string, unknown][] = [
   ...Object.keys(good).flatMap((key): [string, unknown][] => [
-    [`no ${key}`, without(good, key)],
-    [`wrong ${key}`, { ...good, [key]: {} }],
+    ...(nullable.includes(key) ? [] : [[`no ${key}`, without(good, key)] as [string, unknown]]),
+    // {} is a market with every field missing, which reads as all null.
+    [`wrong ${key}`, { ...good, [key]: key === 'market' ? [] : {} }],
     ...(nullable.includes(key) ? [] : [[`null ${key}`, { ...good, [key]: null }] as [string, unknown]]),
   ]),
   ...Object.keys(venue).flatMap((key): [string, unknown][] => {
     const inVenue = (v: unknown) => ({ ...good, venues: [v] })
     return [
-      [`no venue.${key}`, inVenue(without(venue, key))],
+      ...(nullableNested.includes(`venue.${key}`)
+        ? []
+        : [[`no venue.${key}`, inVenue(without(venue, key))] as [string, unknown]]),
       [`wrong venue.${key}`, inVenue({ ...venue, [key]: {} })],
       ...(nullableNested.includes(`venue.${key}`)
         ? []
@@ -440,7 +439,6 @@ const broken: [string, unknown][] = [
     ]
   }),
   ...Object.keys(market).flatMap((key): [string, unknown][] => [
-    [`no market.${key}`, { ...good, market: without(market, key) }],
     [`wrong market.${key}`, { ...good, market: { ...market, [key]: '1' } }],
   ]),
 ]
@@ -473,4 +471,64 @@ test('accepts null where the types allow it, and fields it does not know', async
   )
 
   expect(t.ids()).toEqual(['nested', 'nulls'])
+})
+
+test('reads a missing nullable field as null', async () => {
+  const t = setUp()
+  t.socket().receive(hello(1))
+  await t.answer(reply(1, []))
+  const bare = Object.fromEntries(Object.entries(good).filter(([key]) => !nullable.includes(key)))
+
+  t.socket().receive(push({ ...bare, id: 'bare' }))
+  t.socket().receive(push({ ...good, id: 'nested', revision: 3, venues: [without(venue, 'volumeMultiple')], market: {} }))
+
+  const [missing, nested] = visibleEvents(t.seen.state!)
+  expect(missing).toMatchObject(Object.fromEntries(nullable.map((key) => [key, null])))
+  expect(nested.venues[0].volumeMultiple).toBeNull()
+  expect(nested.market).toEqual({ medianChangePct: null, btcChangePct: null, ethChangePct: null })
+})
+
+test('keeps an event with values of a newer server', async () => {
+  const t = setUp()
+  t.socket().receive(hello(1))
+  const newer = { level: 'siren', phase: 'exploding', direction: 'sideways', endReason: 'bored' }
+
+  await t.answer(reply(1, [{ ...good, ...newer, id: 'listed', revision: 1 }]))
+  t.socket().receive(push({ ...good, ...newer, id: 'pushed' }))
+
+  expect(t.ids()).toEqual(['listed', 'pushed'])
+  for (const e of visibleEvents(t.seen.state!)) {
+    expect(e).toMatchObject({ level: 'move', phase: 'exploding', direction: 'none', endReason: 'bored' })
+  }
+})
+
+test('a reset list behind the hello is a failed fetch', async () => {
+  const t = setUp()
+  t.socket().receive(hello(100))
+  await t.answer(reply(90, [event('a', 90)], true))
+
+  expect(t.fetches).toHaveLength(1)
+  expect(t.seen.connected).toBe(false)
+  expect(t.sockets[0].closed).toBe(true)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(t.sockets).toHaveLength(2)
+})
+
+test('converges after a database restore that the socket machine has not yet noticed', async () => {
+  const t = setUp()
+  t.socket().receive(hello(100))
+  await t.answer(reply(100, [event('lost', 100)]))
+  t.socket().onclose?.()
+  await vi.advanceTimersByTimeAsync(2000)
+  t.socket().receive(hello(100))
+  await t.answer(reply(90, [event('kept', 89)], true))
+  expect(t.seen.connected).toBe(false)
+
+  await vi.advanceTimersByTimeAsync(4000)
+  t.socket().receive(hello(90))
+  expect(t.fetches[2].query).toBe('sinceRevision=90')
+  await t.answer(reply(90, []))
+
+  expect(t.seen.connected).toBe(true)
+  expect(t.ids()).toEqual(['kept'])
 })

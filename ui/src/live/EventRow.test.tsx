@@ -84,3 +84,16 @@ test('a link that is not https is left out, keeping the exchange name', () => {
   expect(text(html)).toContain('Binance')
   expect(text(html)).not.toContain('Chart')
 })
+
+test('two pairs on one exchange are told apart in the link text and label', () => {
+  const [binance, bybit] = event.venues
+  const html = render({
+    venues: [binance, { ...binance, pair: 'XYZUSDC' }, { ...binance, pair: '1000XYZTRY' }, bybit],
+  })
+  for (const name of ['Binance XYZ/USDT', 'Binance XYZ/USDC', 'Binance 1000XYZTRY']) {
+    expect(html).toContain(`aria-label="${name}, XYZ"`)
+    expect(html).toContain(`>${name}</a>`)
+  }
+  expect(html).toContain('aria-label="Bybit, XYZ"')
+  expect(html).toContain('>Bybit</a>')
+})
