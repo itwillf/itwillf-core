@@ -1,8 +1,10 @@
 package com.itwillf.store;
 
 import com.itwillf.store.testing.TestDatabase;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.net.ServerSocket;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -68,6 +70,37 @@ class DatabaseTest {
         try (var pool = Database.open("postgresql://u:p@localhost:1/db", 2)) {
             assertTimeoutPreemptively(Duration.ofSeconds(5),
                     () -> assertThrows(SQLException.class, pool::getConnection));
+        }
+    }
+
+    @Test
+    void aPoolGivesUpOnASilentServer() throws IOException {
+        try (var server = new ServerSocket(0);
+             var pool = Database.open("postgresql://u:p@localhost:" + server.getLocalPort() + "/db", 2)) {
+            assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> assertThrows(SQLException.class, pool::getConnection));
+        }
+    }
+
+    @Test
+    void connectionsStopReadingAfterTenSeconds() throws SQLException {
+        String url = TestDatabase.freshUrl();
+        try (var pool = Database.open(url, 1);
+             Connection pooled = pool.getConnection();
+             Connection direct = Database.connect(url)) {
+            assertEquals(10_000, pooled.getNetworkTimeout());
+            assertEquals(10_000, direct.getNetworkTimeout());
+        }
+    }
+
+    @Test
+    void aLimitInTheUrlWins() throws SQLException {
+        String url = TestDatabase.freshUrl() + "?socketTimeout=30";
+        try (var pool = Database.open(url, 1);
+             Connection pooled = pool.getConnection();
+             Connection direct = Database.connect(url)) {
+            assertEquals(30_000, pooled.getNetworkTimeout());
+            assertEquals(30_000, direct.getNetworkTimeout());
         }
     }
 

@@ -39,6 +39,10 @@ public final class ChangeListener implements AutoCloseable {
      * Waits up to {@code timeout}, at least a millisecond, for a change. Returns true when
      * notified, and also straight after connecting, because changes may have been missed. After a
      * failure the next call connects again. Throws once closed.
+     *
+     * <p>{@code timeout} does not cover connecting, which has the limits of {@link Database} and
+     * which {@link #close} may have to sit out. The wait itself may be longer than the socket
+     * timeout.
      */
     public boolean await(Duration timeout) throws SQLException {
         Connection current = current();
@@ -82,6 +86,7 @@ public final class ChangeListener implements AutoCloseable {
     }
 
     private void connect() throws SQLException {
+        current(); // throws rather than dials if closed
         Connection opened = Database.connect(url);
         synchronized (this) {
             if (closed) {

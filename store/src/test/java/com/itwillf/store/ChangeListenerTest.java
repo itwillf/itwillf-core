@@ -8,6 +8,8 @@ import com.itwillf.core.status.ScannerStatus;
 import com.itwillf.store.testing.EventSamples;
 import com.itwillf.store.testing.TestDatabase;
 import com.zaxxer.hikari.HikariDataSource;
+import java.io.IOException;
+import java.net.ServerSocket;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -16,6 +18,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -128,7 +131,7 @@ class ChangeListenerTest {
     }
 
     @Test
-    void replacesAConnectionOlderThanNineMinutes() throws SQLException {
+    void replacesAConnectionOlderThanNineMinutes() throws Exception {
         var nanos = new AtomicLong();
         listener.close();
         listener = new ChangeListener(url, nanos::get, ChangeListener.MAX_AGE);
@@ -139,10 +142,59 @@ class ChangeListenerTest {
         nanos.set(Duration.ofMinutes(9).toNanos());
         assertTrue(listener.await(Duration.ofMillis(200)));
 
+        assertOneListeningSession();
         // The new connection has its own nine minutes, and listens.
         assertFalse(listener.await(Duration.ofMillis(200)));
         publisher.publish(List.of(event()));
         assertNotifiedWithinASecond();
+    }
+
+    @Test
+    void givesUpOnASilentServer() throws IOException {
+        // The backlog completes the TCP handshake; nothing ever answers.
+        try (var server = new ServerSocket(0)) {
+            listener.close();
+            listener = new ChangeListener("postgresql://u:p@localhost:" + server.getLocalPort() + "/db");
+
+            assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> assertThrows(SQLException.class, () -> listener.await(Duration.ofMillis(200))));
+        }
+    }
+
+    // A URL may set a socket timeout shorter than the wait; this keeps the test quick.
+    @Test
+    void aWaitMayOutlastTheSocketTimeout() throws SQLException {
+        listener.close();
+        listener = new ChangeListener(url + "?socketTimeout=1");
+        listener.await(Duration.ofMillis(200));
+
+        for (var timeout : List.of(Duration.ofMillis(200), Duration.ofMillis(2500))) {
+            long start = System.nanoTime();
+            assertFalse(listener.await(timeout));
+            var took = Duration.ofNanos(System.nanoTime() - start);
+            assertTrue(took.compareTo(timeout.minusMillis(50)) >= 0, took.toString());
+        }
+        publisher.publish(List.of(event()));
+        assertNotifiedWithinASecond();
+    }
+
+    @Test
+    void closingDuringAReplacementDoesNotDialAgain() throws SQLException {
+        var replacing = new AtomicBoolean();
+        listener.close();
+        listener = new ChangeListener(url, () -> {
+            if (!replacing.get()) {
+                return 0;
+            }
+            listener.close(); // lands after await has checked for it
+            return ChangeListener.MAX_AGE.toNanos();
+        }, ChangeListener.MAX_AGE);
+        listener.await(Duration.ofMillis(200));
+        TestDatabase.cutOff(url); // so that dialling would fail with an error of its own
+        replacing.set(true);
+
+        var error = assertThrows(SQLException.class, () -> listener.await(Duration.ofMillis(200)));
+        assertEquals("The change listener is closed", error.getMessage());
     }
 
     @Test
@@ -183,6 +235,25 @@ class ChangeListenerTest {
         assertTrue(listener.await(Duration.ofSeconds(5)));
         var took = Duration.ofNanos(System.nanoTime() - start);
         assertTrue(took.compareTo(Duration.ofSeconds(1)) < 0, took.toString());
+    }
+
+    // A closed connection's session takes a moment to leave the server's list. The pauses keep the
+    // loop from allocating so much that a collection closes a leaked connection for us.
+    private void assertOneListeningSession() throws Exception {
+        String sql = "select count(*) from pg_stat_activity"
+                + " where datname = current_database() and query = 'listen itwillf'";
+        long deadline = System.nanoTime() + Duration.ofSeconds(2).toNanos();
+        int sessions;
+        do {
+            try (var connection = pool.getConnection();
+                 var statement = connection.createStatement();
+                 var row = statement.executeQuery(sql)) {
+                row.next();
+                sessions = row.getInt(1);
+            }
+            Thread.sleep(100);
+        } while (sessions != 1 && System.nanoTime() < deadline);
+        assertEquals(1, sessions);
     }
 
     private static Event event() {

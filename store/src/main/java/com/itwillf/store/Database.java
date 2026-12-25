@@ -10,10 +10,25 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Properties;
 
-/** Connections to the database named by a {@code postgresql://} URL, the form Fly gives. */
+/**
+ * Connections to the database named by a {@code postgresql://} URL, the form Fly gives.
+ *
+ * <p>No connection waits for ever on a server that has gone silent: connecting and logging in give
+ * up after 5 seconds, a read after 10, and TCP keepalive is on. The driver's {@code
+ * connectTimeout}, {@code loginTimeout}, {@code socketTimeout} and {@code tcpKeepAlive} in the
+ * URL's query string override these.
+ */
 public final class Database {
+
+    // Driver properties, times in seconds. The driver lets the URL's query string override them.
+    private static final Map<String, String> LIMITS = Map.of(
+            "connectTimeout", "5",
+            "loginTimeout", "5",
+            "socketTimeout", "10",
+            "tcpKeepAlive", "true");
 
     private Database() {
     }
@@ -28,6 +43,7 @@ public final class Database {
         config.setJdbcUrl(settings.jdbcUrl());
         config.setUsername(settings.user());
         config.setPassword(settings.password());
+        LIMITS.forEach(config::addDataSourceProperty);
         config.setMaximumPoolSize(poolSize);
         config.setInitializationFailTimeout(-1);
         config.setConnectionTimeout(Duration.ofSeconds(3).toMillis());
@@ -41,6 +57,7 @@ public final class Database {
     public static Connection connect(String url) throws SQLException {
         Settings settings = parse(url);
         var properties = new Properties();
+        LIMITS.forEach(properties::setProperty);
         if (settings.user() != null) {
             properties.setProperty("user", settings.user());
         }
