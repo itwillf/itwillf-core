@@ -1,0 +1,178 @@
+package com.itwillf.store;
+
+import com.itwillf.core.event.EndReason;
+import com.itwillf.core.event.Event;
+import com.itwillf.core.status.ScannerStatus;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import javax.sql.DataSource;
+
+/**
+ * Every write to the store. Each one is a single transaction that fails with
+ * {@link StalePublisherException} once a newer publisher has claimed the store, and that
+ * notifies the {@code itwillf} channel when it commits.
+ */
+public final class Publisher {
+
+    /** How often an event's history is kept while its phase and level stay the same. */
+    private static final Duration HISTORY_INTERVAL = Duration.ofSeconds(60);
+
+    private final DataSource dataSource;
+    private final long number;
+
+    Publisher(DataSource dataSource, long number) {
+        this.dataSource = dataSource;
+        this.number = number;
+    }
+
+    public long number() {
+        return number;
+    }
+
+    /** Stores the events, giving each the next revision, and returns them with those revisions. */
+    public List<Event> publish(List<Event> events) {
+        if (events.isEmpty()) {
+            return List.of();
+        }
+        return EventStore.inTransaction(dataSource, connection -> {
+            long revision = reserveRevisions(connection, events.size());
+            var published = new ArrayList<Event>(events.size());
+            for (Event event : events) {
+                Event numbered = event.withRevision(revision++);
+                String body = EventJson.write(numbered);
+                // Decided before the upsert, which overwrites the phase and level compared against.
+                boolean keep = needsHistory(connection, numbered);
+                upsert(connection, numbered, body);
+                if (keep) {
+                    addHistory(connection, numbered, body);
+                }
+                published.add(numbered);
+            }
+            notifyListeners(connection);
+            return List.copyOf(published);
+        });
+    }
+
+    /** Replaces the scanner status. */
+    public void heartbeat(ScannerStatus status) {
+        EventStore.inTransaction(dataSource, connection -> {
+            checkCurrent(connection);
+            try (var statement = connection.prepareStatement(
+                    "insert into scanner_status (id, body) values (1, ?::jsonb)"
+                            + " on conflict (id) do update set body = excluded.body")) {
+                statement.setString(1, EventJson.write(status));
+                statement.executeUpdate();
+            }
+            notifyListeners(connection);
+            return null;
+        });
+    }
+
+    /**
+     * Advances the global revision by {@code count} and returns the first of the new ones. The row
+     * stays locked until commit, so revisions become visible in order and a reader following them
+     * never skips one.
+     */
+    private long reserveRevisions(Connection connection, int count) throws SQLException {
+        try (var statement = connection.prepareStatement(
+                "update publisher set revision = revision + ? where id = 1 and number = ? returning revision")) {
+            statement.setInt(1, count);
+            statement.setLong(2, number);
+            try (var row = statement.executeQuery()) {
+                if (!row.next()) {
+                    throw new StalePublisherException(number);
+                }
+                return row.getLong(1) - count + 1;
+            }
+        }
+    }
+
+    /** Locks the publisher row, so no newer publisher can claim the store before the commit. */
+    private void checkCurrent(Connection connection) throws SQLException {
+        try (var statement = connection.prepareStatement("select 1 from publisher where number = ? for update")) {
+            statement.setLong(1, number);
+            try (var row = statement.executeQuery()) {
+                if (!row.next()) {
+                    throw new StalePublisherException(number);
+                }
+            }
+        }
+    }
+
+    /** True for a new event, a phase or level change, or enough time since the last history row. */
+    private static boolean needsHistory(Connection connection, Event event) throws SQLException {
+        try (var statement = connection.prepareStatement(
+                "select e.phase, e.level, r.at from event e"
+                        + " left join lateral (select at from event_revision where event_id = e.id"
+                        + " order by revision desc limit 1) r on true"
+                        + " where e.id = ?")) {
+            statement.setObject(1, event.id());
+            try (var row = statement.executeQuery()) {
+                if (!row.next()) {
+                    return true;
+                }
+                OffsetDateTime last = row.getObject(3, OffsetDateTime.class);
+                return last == null
+                        || !row.getString(1).equals(text(event.phase()))
+                        || !row.getString(2).equals(text(event.level()))
+                        || Duration.between(last.toInstant(), event.updatedAt()).compareTo(HISTORY_INTERVAL) >= 0;
+            }
+        }
+    }
+
+    private static void upsert(Connection connection, Event event, String body) throws SQLException {
+        try (var statement = connection.prepareStatement("""
+                insert into event (id, revision, coin, level, phase, started_at, updated_at, on_page, body)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                on conflict (id) do update set
+                  revision = excluded.revision, coin = excluded.coin, level = excluded.level,
+                  phase = excluded.phase, started_at = excluded.started_at,
+                  updated_at = excluded.updated_at, on_page = excluded.on_page, body = excluded.body
+                """)) {
+            statement.setObject(1, event.id());
+            statement.setLong(2, event.revision());
+            statement.setString(3, event.coin());
+            statement.setString(4, text(event.level()));
+            statement.setString(5, text(event.phase()));
+            setInstant(statement, 6, event.startedAt());
+            setInstant(statement, 7, event.updatedAt());
+            statement.setBoolean(8, event.endReason() != EndReason.MERGED);
+            statement.setString(9, body);
+            statement.executeUpdate();
+        }
+    }
+
+    private static void addHistory(Connection connection, Event event, String body) throws SQLException {
+        try (var statement = connection.prepareStatement(
+                "insert into event_revision (event_id, revision, at, body) values (?, ?, ?, ?::jsonb)")) {
+            statement.setObject(1, event.id());
+            statement.setLong(2, event.revision());
+            setInstant(statement, 3, event.updatedAt());
+            statement.setString(4, body);
+            statement.executeUpdate();
+        }
+    }
+
+    private static void notifyListeners(Connection connection) throws SQLException {
+        try (var statement = connection.prepareStatement("select pg_notify('itwillf', '')")) {
+            statement.execute();
+        }
+    }
+
+    private static void setInstant(PreparedStatement statement, int index, Instant instant) throws SQLException {
+        statement.setObject(index, OffsetDateTime.ofInstant(instant, ZoneOffset.UTC));
+    }
+
+    /** The columns spell enum values as the JSON does. */
+    private static String text(Enum<?> value) {
+        return value.name().toLowerCase(Locale.ROOT);
+    }
+}
