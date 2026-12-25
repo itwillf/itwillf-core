@@ -1,6 +1,7 @@
 package com.itwillf.web.live;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import com.itwillf.core.event.Event;
@@ -16,6 +17,7 @@ import com.itwillf.store.StoredEvent;
 import com.itwillf.store.testing.EventSamples;
 import com.itwillf.store.testing.TestDatabase;
 import com.zaxxer.hikari.HikariDataSource;
+import java.lang.reflect.Proxy;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -23,8 +25,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -223,7 +227,11 @@ class EventFeedTest {
             TestDatabase.restore(url);
         }
 
-        publish(1);
+        // The scanner is another process with a pool of its own. This one, the web app's, may
+        // take some seconds to connect again.
+        try (var scanners = Database.open(url, 1)) {
+            new EventStore(scanners).claim().publish(List.of(event()));
+        }
         await().atMost(Duration.ofSeconds(10)).until(() -> heard.has(4));
         assertThat(output.getAll()).containsOnlyOnce("Cannot follow the database");
         assertThat(output.getAll()).containsOnlyOnce("Following the database again");
@@ -271,6 +279,89 @@ class EventFeedTest {
     }
 
     @Test
+    void anErrorFromAListenerStopsNeitherTheFeedNorTheOthers(CapturedOutput output) {
+        feed = feed(NEVER, NEVER);
+        feed.addListener(new EventFeed.Listener() {
+            @Override
+            public void event(StoredEvent event) {
+                throw new AssertionError("broken listener");
+            }
+
+            @Override
+            public void status(String statusJson) {
+                throw new AssertionError("broken listener");
+            }
+
+            @Override
+            public void restarted() {
+                throw new AssertionError("broken listener");
+            }
+        });
+        start(feed);
+
+        publish(2);
+        await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(2));
+        publish(1);
+        await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(3));
+
+        assertThat(heard.revisions()).containsExactly(1L, 2L, 3L);
+        assertThat(output.getAll()).contains("An event feed listener failed");
+    }
+
+    @Test
+    void survivesAnErrorWhileReading(CapturedOutput output) {
+        var failure = new AtomicReference<Throwable>();
+        store = new EventStore(failing(failure));
+        start(SHORT, NEVER);
+        failure.set(new AssertionError("broken read"));
+        await().atMost(Duration.ofSeconds(3))
+                .until(() -> output.getAll().contains("Cannot follow the database"));
+
+        failure.set(null);
+        publish(1);
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> heard.has(1));
+    }
+
+    @Test
+    void keepsReadingWhileListeningFails(CapturedOutput output) {
+        feed = new EventFeed(store, () -> new ChangeListener("postgresql://u:p@localhost:1/db"), NEVER, NEVER);
+        start(feed);
+
+        publish(1);
+        await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(1));
+        publish(1);
+        await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(2));
+
+        assertThat(output.getAll()).containsOnlyOnce("Cannot listen for changes");
+        assertThat(output.getAll()).doesNotContain("Cannot follow the database");
+    }
+
+    @Test
+    void sinceDoesNotHideAFailureThatIsNotTheStores() {
+        var failure = new AtomicReference<Throwable>();
+        store = new EventStore(failing(failure));
+        start(NEVER, NEVER);
+
+        failure.set(new IllegalStateException("a bug"));
+
+        assertThatThrownBy(() -> feed.since(0)).isSameAs(failure.get());
+    }
+
+    @Test
+    void readersCannotChangeTheLatestList() {
+        publish(2);
+        start(NEVER, NEVER);
+
+        assertThatThrownBy(() -> feed.latest(50).events().clear())
+                .isInstanceOf(UnsupportedOperationException.class);
+        publish(1);
+        await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(3));
+        assertThatThrownBy(() -> feed.latest(50).events().clear())
+                .isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
     void databaseRestoredFromBackupRestartsTheFeed() {
         publish(1);
         var kept = feed(SHORT, NEVER);
@@ -309,6 +400,18 @@ class EventFeedTest {
         feed.start();
 
         await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(1));
+    }
+
+    /** The pool, except that while {@code failure} holds something, asking for a connection throws it. */
+    private DataSource failing(AtomicReference<Throwable> failure) {
+        return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(),
+                new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
+                    Throwable thrown = failure.get();
+                    if (thrown != null) {
+                        throw thrown;
+                    }
+                    return pool.getConnection();
+                });
     }
 
     private EventFeed feed(Duration poll, Duration statusInterval) {

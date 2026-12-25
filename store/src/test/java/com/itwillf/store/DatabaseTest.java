@@ -73,6 +73,14 @@ class DatabaseTest {
         }
     }
 
+    // Hikari ignores the idle timeout, and warns, in a pool that always keeps its full size.
+    @Test
+    void idleConnectionsAreLetGo() {
+        try (var pool = Database.open("postgresql://u:p@localhost:1/db", 2)) {
+            assertEquals(0, pool.getMinimumIdle());
+        }
+    }
+
     @Test
     void aPoolGivesUpOnASilentServer() throws IOException {
         try (var server = new ServerSocket(0);

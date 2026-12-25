@@ -2,6 +2,7 @@ package com.itwillf.web.live;
 
 import com.itwillf.store.ChangeListener;
 import com.itwillf.store.EventStore;
+import com.itwillf.store.StoreException;
 import com.itwillf.store.StoredEvent;
 import java.time.Duration;
 import java.time.Instant;
@@ -46,6 +47,9 @@ final class EventFeed implements SmartLifecycle {
 
     /** What readers see: replaced as a whole, never changed. */
     private record Snapshot(long revision, List<StoredEvent> latest, String scannerJson) {
+        Snapshot {
+            latest = List.copyOf(latest);
+        }
     }
 
     private final EventStore store;
@@ -115,8 +119,9 @@ final class EventFeed implements SmartLifecycle {
                 }
             }
             return new EventsReply(current, true, store.latest(PAGE_SIZE));
-        } catch (RuntimeException e) {
-            // The database is down, which the feed's thread logs. Answer from memory.
+        } catch (StoreException e) {
+            // The database is down, which the feed's thread warns about. Answer from memory.
+            log.debug("Cannot read the changes after {}, answering from memory", revision, e);
             Snapshot current = snapshot;
             if (current == null) {
                 throw e;
@@ -165,28 +170,56 @@ final class EventFeed implements SmartLifecycle {
         return thread != null;
     }
 
+    /**
+     * The feed's thread: wait, read, announce, until stopped. Nothing thrown may end it, not even
+     * an {@link Error}, or this machine would serve a list that never changes again.
+     */
     private void follow(ChangeListener listener) {
-        boolean failing = false;
+        boolean failed = false; // in the last round, to listen or to read
+        boolean readFailing = false;
+        boolean listenReported = false;
         try (listener) {
             while (changes == listener) {
+                Throwable listenFailure = null;
                 try {
                     // Straight after a failure, look at once: the pause has been the wait.
-                    listener.await(failing ? Duration.ZERO : untilNextLook());
+                    listener.await(failed ? Duration.ZERO : untilNextLook());
+                } catch (Throwable e) {
+                    listenFailure = e;
+                }
+                if (changes != listener) {
+                    return;
+                }
+                // Before reading too: with the database down, a read takes seconds to fail.
+                announceSafely();
+                // A notification only hastens an update, so read even if listening failed.
+                try {
                     read();
-                    if (failing) {
-                        failing = false;
+                    if (readFailing) {
+                        readFailing = false;
                         log.info("Following the database again");
                     }
-                    announceStatusIfDue();
-                } catch (Exception e) {
+                    // Reported only if reading works: otherwise the whole database is down.
+                    if (listenFailure != null && !listenReported) {
+                        listenReported = true;
+                        log.warn("Cannot listen for changes, reading every second instead", listenFailure);
+                    }
+                } catch (Throwable e) {
                     if (changes != listener) {
                         return;
                     }
-                    if (!failing) {
-                        failing = true;
+                    if (!readFailing) {
+                        readFailing = true;
                         log.warn("Cannot follow the database, retrying every second", e);
                     }
-                    announceStatusIfDue();
+                }
+                if (listenFailure == null && listenReported) {
+                    listenReported = false;
+                    log.info("Listening for changes again");
+                }
+                announceSafely();
+                failed = readFailing || listenFailure != null;
+                if (failed) {
                     Thread.sleep(RETRY_PAUSE);
                 }
             }
@@ -240,6 +273,14 @@ final class EventFeed implements SmartLifecycle {
         } while (changed.size() == BATCH_SIZE);
     }
 
+    private void announceSafely() {
+        try {
+            announceStatusIfDue();
+        } catch (Throwable e) {
+            log.error("Cannot announce the status", e);
+        }
+    }
+
     private void announceStatusIfDue() {
         Snapshot current = snapshot;
         if (current == null
@@ -257,7 +298,7 @@ final class EventFeed implements SmartLifecycle {
         for (Listener listener : listeners) {
             try {
                 news.accept(listener);
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {
                 log.error("An event feed listener failed", e);
             }
         }

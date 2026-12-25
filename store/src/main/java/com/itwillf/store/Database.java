@@ -47,6 +47,8 @@ public final class Database {
         config.setMaximumPoolSize(poolSize);
         config.setInitializationFailTimeout(-1);
         config.setConnectionTimeout(Duration.ofSeconds(3).toMillis());
+        // Hikari applies the idle timeout only to a pool that may shrink.
+        config.setMinimumIdle(0);
         config.setIdleTimeout(Duration.ofMinutes(5).toMillis());
         // Fly's proxy may close connections older than 10 minutes.
         config.setMaxLifetime(Duration.ofMinutes(9).toMillis());
