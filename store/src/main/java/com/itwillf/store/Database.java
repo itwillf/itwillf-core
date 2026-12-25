@@ -1,0 +1,96 @@
+package com.itwillf.store;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.Properties;
+
+/** Connections to the database named by a {@code postgresql://} URL, the form Fly gives. */
+public final class Database {
+
+    private Database() {
+    }
+
+    /**
+     * A pool of at most {@code poolSize} connections. It opens even while the database is down,
+     * and asking it for a connection then fails after a few seconds.
+     */
+    public static HikariDataSource open(String url, int poolSize) {
+        Settings settings = parse(url);
+        var config = new HikariConfig();
+        config.setJdbcUrl(settings.jdbcUrl());
+        config.setUsername(settings.user());
+        config.setPassword(settings.password());
+        config.setMaximumPoolSize(poolSize);
+        config.setInitializationFailTimeout(-1);
+        config.setConnectionTimeout(Duration.ofSeconds(3).toMillis());
+        config.setIdleTimeout(Duration.ofMinutes(5).toMillis());
+        // Fly's proxy may close connections older than 10 minutes.
+        config.setMaxLifetime(Duration.ofMinutes(9).toMillis());
+        return new HikariDataSource(config);
+    }
+
+    /** One connection outside the pool. The caller closes it. */
+    public static Connection connect(String url) throws SQLException {
+        Settings settings = parse(url);
+        var properties = new Properties();
+        if (settings.user() != null) {
+            properties.setProperty("user", settings.user());
+        }
+        if (settings.password() != null) {
+            properties.setProperty("password", settings.password());
+        }
+        return DriverManager.getConnection(settings.jdbcUrl(), properties);
+    }
+
+    /** User and password are null when the URL has none. */
+    record Settings(String jdbcUrl, String user, String password) {
+        @Override
+        public String toString() {
+            return "Settings[jdbcUrl=" + jdbcUrl + ", user=" + user + "]";
+        }
+    }
+
+    static Settings parse(String url) {
+        URI uri;
+        try {
+            uri = new URI(url);
+        } catch (URISyntaxException e) {
+            // The cause is dropped on purpose: its message repeats the URL, password included.
+            throw badUrl();
+        }
+        boolean postgres = "postgresql".equals(uri.getScheme()) || "postgres".equals(uri.getScheme());
+        if (!postgres || uri.getHost() == null) {
+            throw badUrl();
+        }
+
+        String user = null;
+        String password = null;
+        String userInfo = uri.getRawUserInfo();
+        if (userInfo != null) {
+            String[] parts = userInfo.split(":", 2);
+            user = decode(parts[0]);
+            password = parts.length == 2 ? decode(parts[1]) : null;
+        }
+
+        String port = uri.getPort() == -1 ? "" : ":" + uri.getPort();
+        String query = uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery();
+        return new Settings("jdbc:postgresql://" + uri.getHost() + port + uri.getRawPath() + query, user, password);
+    }
+
+    private static String decode(String raw) {
+        // URLDecoder is for form data, where + means a space. In a URL it is a plus.
+        return URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8);
+    }
+
+    private static IllegalArgumentException badUrl() {
+        return new IllegalArgumentException("Database URL must look like postgresql://user:password@host:port/database");
+    }
+}

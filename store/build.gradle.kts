@@ -10,7 +10,7 @@ dependencies {
     api(project(":core"))
     implementation("tools.jackson.core:jackson-databind")
     implementation("org.postgresql:postgresql")
-    implementation("com.zaxxer:HikariCP")
+    api("com.zaxxer:HikariCP") // Database.open returns its HikariDataSource
     implementation("org.flywaydb:flyway-core")
     runtimeOnly("org.flywaydb:flyway-database-postgresql")
 
