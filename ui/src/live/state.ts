@@ -68,21 +68,24 @@ function newestStartFirst(a: LiveEvent, b: LiveEvent): number {
 
 /**
  * Drops what no longer fits: events past the newest 50 and all but the latest 200 markers.
- * The server sends changes in revision order, so completeTo can rise to the newest one dropped:
- * anything at or below it that still arrives is old.
+ * The server sends changes in revision order, so completeTo can rise to the newest marker
+ * dropped: anything at or below it that still arrives is old. Dropped rows do not raise it. A
+ * reply can hold a row newer than the changes the socket has delivered so far, and an older
+ * message for a dropped row only sorts it past the newest 50 again.
  */
 function bounded(s: LiveState): LiveState {
   const all = [...s.events.values()]
-  const excess = [
-    ...all.filter((e) => !isMerged(e)).sort(newestStartFirst).slice(VISIBLE),
-    ...all.filter(isMerged).sort((a, b) => b.revision - a.revision).slice(MARKERS),
-  ]
-  if (excess.length === 0) {
+  const rows = all.filter((e) => !isMerged(e)).sort(newestStartFirst).slice(VISIBLE)
+  const markers = all.filter(isMerged).sort((a, b) => b.revision - a.revision).slice(MARKERS)
+  if (rows.length === 0 && markers.length === 0) {
     return s
   }
   const events = new Map(s.events)
   let completeTo = s.completeTo
-  for (const e of excess) {
+  for (const e of rows) {
+    events.delete(e.id)
+  }
+  for (const e of markers) {
     events.delete(e.id)
     completeTo = Math.max(completeTo, e.revision)
   }

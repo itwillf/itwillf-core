@@ -133,15 +133,21 @@ export class LiveConnection {
       }
       let state = applyReply(this.state, reply)
       this.listApplied = true
-      // The list may come from a web machine behind the one holding the socket, which will not
-      // send what that one had already passed. Ask once for the rest.
-      if (!reply.reset && state.revision < helloRevision) {
+      // The list may come from a web machine other than the one holding the socket. One that is
+      // behind leaves a gap the socket will not fill; one that has not yet noticed a restored
+      // database is ahead of it. Ask once more.
+      if (!reply.reset && reply.revision !== helloRevision) {
         this.state = state
         reply = await this.fetchList()
         if (socket !== this.socket) {
           return
         }
         state = applyReply(this.state, reply)
+        // The page may properly be ahead of the hello, but behind it there is still a gap.
+        if (!reply.reset && state.revision < helloRevision) {
+          this.state = state
+          throw new Error('The list is behind the socket')
+        }
       }
       this.state = this.held.reduce(applyEvent, state)
       this.held = []
@@ -215,6 +221,7 @@ function parseReply(reply: unknown): EventsReply {
   return { revision: reply.revision, reset: reply.reset === true, events: reply.events.filter(isEvent) }
 }
 
+/** Every field of LiveEvent: the page renders them, and a wrong type there would blank it. */
 function isEvent(e: unknown): e is LiveEvent {
   return (
     isObject(e) &&
@@ -224,14 +231,45 @@ function isEvent(e: unknown): e is LiveEvent {
     isOneOf(LEVELS, e.level) &&
     isOneOf(PHASES, e.phase) &&
     isOneOf(DIRECTIONS, e.direction) &&
-    (e.endReason == null || isOneOf(END_REASONS, e.endReason)) &&
     isString(e.headline) &&
     isTime(e.startedAt) &&
+    isTime(e.detectedAt) &&
+    orNull(isTime, e.alertedAt) &&
+    isTime(e.updatedAt) &&
+    orNull(isTime, e.endedAt) &&
+    orNull((r) => isOneOf(END_REASONS, r), e.endReason) &&
     isNumber(e.priceChangePct) &&
-    isString(e.chartUrl) &&
+    isNumber(e.peakPriceChangePct) &&
+    orNull(isNumber, e.volumeMultiple) &&
+    isNumber(e.windowSeconds) &&
+    orNull(isNumber, e.buySharePct) &&
+    isNumber(e.strength) &&
     Array.isArray(e.venues) &&
-    e.venues.every((v) => isObject(v) && isString(v.exchange) && isString(v.url)) &&
-    (e.market == null || isObject(e.market))
+    e.venues.every(isVenue) &&
+    orNull(isMarket, e.market) &&
+    isString(e.chartUrl) &&
+    orNull(isTime, e.listedAt) &&
+    isBoolean(e.dataInterrupted)
+  )
+}
+
+function isVenue(v: unknown): boolean {
+  return (
+    isObject(v) &&
+    isString(v.exchange) &&
+    isString(v.pair) &&
+    isNumber(v.priceChangePct) &&
+    orNull(isNumber, v.volumeMultiple) &&
+    isString(v.url)
+  )
+}
+
+function isMarket(m: unknown): boolean {
+  return (
+    isObject(m) &&
+    orNull(isNumber, m.medianChangePct) &&
+    orNull(isNumber, m.btcChangePct) &&
+    orNull(isNumber, m.ethChangePct)
   )
 }
 
@@ -246,7 +284,7 @@ function isStatus(s: unknown): s is Status {
       isTime(scanner.heartbeatAt) &&
       isNumber(scanner.pairCount) &&
       Array.isArray(scanner.exchanges) &&
-      scanner.exchanges.every((x) => isObject(x) && isString(x.exchange) && typeof x.up === 'boolean'))
+      scanner.exchanges.every((x) => isObject(x) && isString(x.exchange) && isBoolean(x.up)))
   )
 }
 
@@ -258,12 +296,21 @@ function isString(value: unknown): value is string {
   return typeof value === 'string'
 }
 
+function isBoolean(value: unknown): value is boolean {
+  return typeof value === 'boolean'
+}
+
 function isNumber(value: unknown): value is number {
   return Number.isFinite(value)
 }
 
 function isTime(value: unknown): boolean {
   return isString(value) && !Number.isNaN(Date.parse(value))
+}
+
+/** Null, or what the check accepts. A missing field is neither: the server writes its nulls. */
+function orNull(check: (value: unknown) => boolean, value: unknown): boolean {
+  return value === null || check(value)
 }
 
 function isOneOf(values: readonly string[], value: unknown): boolean {

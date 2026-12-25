@@ -128,3 +128,15 @@ test('clock offset comes from serverTime', () => {
   expect(s.clockOffsetMs).toBe(300_000)
   expect(s.status).toEqual(status)
 })
+
+test('dropping a row newer than the reply does not turn later updates into old news', () => {
+  // The server reads the revision and the events separately, so a reply can hold newer ones.
+  const rows = Array.from({ length: 49 }, (_, i) => event(`e${i}`, i + 1, { startedAt: start(i + 2) }))
+  let s = applyReply(emptyState, reply(100, [event('oldest', 110, { startedAt: start(0) }), ...rows]))
+  s = applyEvent(s, event('new', 105, { startedAt: start(59) }))
+  expect(ids(s)).not.toContain('oldest')
+
+  s = applyEvent(s, event('e0', 107, { startedAt: start(2), phase: 'peaking' }))
+
+  expect(visibleEvents(s).find((e) => e.id === 'e0')?.phase).toBe('peaking')
+})

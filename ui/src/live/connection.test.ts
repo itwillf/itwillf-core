@@ -369,3 +369,108 @@ test('a late answer for a replaced socket does not lift the limit on the new fet
 
   expect(t.sockets[1].closed).toBe(true)
 })
+
+test('a follow-up list still behind the hello is a failed fetch', async () => {
+  // A web machine that cannot read its database answers with what it has.
+  const t = setUp()
+  t.socket().receive(hello(10))
+  await t.answer(reply(9, [event('a', 9)]))
+  await t.answer(reply(9, []))
+
+  expect(t.seen.connected).toBe(false)
+  expect(t.sockets[0].closed).toBe(true)
+
+  await vi.advanceTimersByTimeAsync(2000)
+  t.socket().receive(hello(10))
+  expect(t.fetches[2].query).toBe('sinceRevision=9')
+  await t.answer(reply(10, [event('b', 10)]))
+  expect(t.seen.connected).toBe(true)
+  expect(t.ids()).toEqual(['a', 'b'])
+})
+
+test('a first list from before a database restore is replaced by the follow-up', async () => {
+  const t = setUp()
+  t.socket().receive(hello(12))
+  await t.answer(reply(90, [event('lost', 90)]))
+  expect(t.fetches[1]?.query).toBe('sinceRevision=90')
+  expect(t.seen.connected).toBe(false)
+
+  await t.answer(reply(12, [event('kept', 11)], true))
+  t.socket().receive(push(event('next', 13)))
+
+  expect(t.seen.connected).toBe(true)
+  expect(t.ids()).toEqual(['kept', 'next'])
+})
+
+test('a list properly ahead of the hello costs one extra request', async () => {
+  // An event was published between the hello and the fetch.
+  const t = setUp()
+  t.socket().receive(hello(10))
+  await t.answer(reply(11, [event('a', 11)]))
+  await t.answer(reply(11, []))
+
+  expect(t.fetches.map((f) => f.query)).toEqual(['limit=50', 'sinceRevision=11'])
+  expect(t.seen.connected).toBe(true)
+  expect(t.sockets[0].closed).toBe(false)
+})
+
+const without = (e: object, key: string) => Object.fromEntries(Object.entries(e).filter(([k]) => k !== key))
+
+const good = event('a', 2)
+const venue = good.venues[0]
+const market = good.market!
+const nullable = ['alertedAt', 'endedAt', 'endReason', 'volumeMultiple', 'buySharePct', 'market', 'listedAt']
+const nullableNested = ['venue.volumeMultiple', 'market.medianChangePct', 'market.btcChangePct', 'market.ethChangePct']
+
+/** Every declared field in turn: absent, wrongly typed, and null where the type does not allow it. */
+const broken: [string, unknown][] = [
+  ...Object.keys(good).flatMap((key): [string, unknown][] => [
+    [`no ${key}`, without(good, key)],
+    [`wrong ${key}`, { ...good, [key]: {} }],
+    ...(nullable.includes(key) ? [] : [[`null ${key}`, { ...good, [key]: null }] as [string, unknown]]),
+  ]),
+  ...Object.keys(venue).flatMap((key): [string, unknown][] => {
+    const inVenue = (v: unknown) => ({ ...good, venues: [v] })
+    return [
+      [`no venue.${key}`, inVenue(without(venue, key))],
+      [`wrong venue.${key}`, inVenue({ ...venue, [key]: {} })],
+      ...(nullableNested.includes(`venue.${key}`)
+        ? []
+        : [[`null venue.${key}`, inVenue({ ...venue, [key]: null })] as [string, unknown]]),
+    ]
+  }),
+  ...Object.keys(market).flatMap((key): [string, unknown][] => [
+    [`no market.${key}`, { ...good, market: without(market, key) }],
+    [`wrong market.${key}`, { ...good, market: { ...market, [key]: '1' } }],
+  ]),
+]
+
+test.each(broken)('leaves out an event with %s', async (_, bad) => {
+  const t = setUp()
+  t.socket().receive(hello(1))
+  await t.answer(reply(1, []))
+
+  t.socket().receive(push(bad))
+
+  expect(t.ids()).toEqual([])
+})
+
+test('accepts null where the types allow it, and fields it does not know', async () => {
+  const t = setUp()
+  t.socket().receive(hello(1))
+  await t.answer(reply(1, []))
+  const nulls = Object.fromEntries(nullable.map((key) => [key, null]))
+
+  t.socket().receive(push({ ...good, ...nulls, id: 'nulls', newer: 1 }))
+  t.socket().receive(
+    push({
+      ...good,
+      id: 'nested',
+      revision: 3,
+      venues: [{ ...venue, volumeMultiple: null, newer: 1 }],
+      market: { medianChangePct: null, btcChangePct: null, ethChangePct: null, newer: 1 },
+    }),
+  )
+
+  expect(t.ids()).toEqual(['nested', 'nulls'])
+})
