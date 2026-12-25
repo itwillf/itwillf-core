@@ -169,6 +169,27 @@ class RestApiTest {
         assertThatThrownBy(this::start).hasRootCauseMessage("itwillf.live needs DATABASE_URL");
     }
 
+    @Test
+    void limitsTheRequestRateOfApiAndSocketOnly() {
+        start();
+
+        // How many pass before the first 429 depends on how long they take: 10 a second come back.
+        assertThat(passedBeforeA429("/api/status")).isBetween(40, 199);
+        assertThat(passedBeforeA429("/ws")).isLessThan(199);
+        for (int i = 0; i < 50; i++) {
+            assertThat(get("/actuator/health").statusCode()).isEqualTo(200);
+            assertThat(get("/").statusCode()).isEqualTo(200);
+        }
+    }
+
+    private int passedBeforeA429(String path) {
+        int passed = 0;
+        while (passed < 200 && get(path).statusCode() != 429) {
+            passed++;
+        }
+        return passed;
+    }
+
     private void start() {
         app = SpringApplication.run(WebApplication.class,
                 "--server.port=0", "--itwillf.live=true", "--itwillf.database-url=" + url);
