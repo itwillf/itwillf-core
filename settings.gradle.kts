@@ -1,3 +1,3 @@
 rootProject.name = "itwillf-core"
 
-include("core", "adapters", "scanner", "web")
+include("core", "store", "adapters", "scanner", "web")
