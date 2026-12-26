@@ -14,6 +14,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -69,10 +71,13 @@ final class BinanceSocket implements WebSocket.Listener {
         }
     }
 
-    /** A message to send. {@code symbols} is empty for a ping. */
+    /** A message to send. {@code symbols} is empty for a ping, and the id is then its token. */
     private record Request(long id, boolean subscribe, List<Subscription> of, List<String> symbols) {}
 
     private record Sent(Request request, long at) {}
+
+    /** When a ping was asked for, by {@link System#nanoTime} and by {@link #clock}. */
+    private record Ping(long nanos, long at) {}
 
     private final Owner owner;
     private final Turns turns;
@@ -83,6 +88,10 @@ final class BinanceSocket implements WebSocket.Listener {
     private final Deque<Request> outbox = new ArrayDeque<>();
     /** Requests without an answer, oldest first. */
     private final Map<Long, Sent> unanswered = new LinkedHashMap<>();
+    /** Pings without an answer, by token, oldest first. */
+    private final NavigableMap<Long, Ping> unansweredPings = new TreeMap<>();
+    /** When the latest ping that was answered was asked for. Null before the first answer. */
+    private Long completeUntilNanos;
     private CompletableFuture<WebSocket> opening;
     private WebSocket webSocket;
     private boolean discarded;
@@ -90,9 +99,9 @@ final class BinanceSocket implements WebSocket.Listener {
     /** Whether a message is being sent, or was sent less than the message interval ago. */
     private boolean sending;
     private long lastRequestId;
+    private long lastPingToken;
     private long openedNanos;
     private long heardMs;
-    private long heardNanos;
 
     /** The start of a message that is not complete. Only used by onText. */
     private final StringBuilder parts = new StringBuilder();
@@ -143,9 +152,30 @@ final class BinanceSocket implements WebSocket.Listener {
         }
     }
 
-    /** Asks for a sign of life, which then arrives after everything that is on its way now. */
-    void ping() {
-        enqueue(new Request(0, false, List.of(), List.of()));
+    /**
+     * Asks for an answer that arrives after everything that is on its way now, however far this
+     * socket runs behind. Returns a token for {@link #isOverdue}.
+     */
+    long ping() {
+        long token = ++lastPingToken;
+        unansweredPings.put(token, new Ping(System.nanoTime(), clock()));
+        enqueue(new Request(token, false, List.of(), List.of()));
+        return token;
+    }
+
+    /** Whether this ping has had no answer for as long as a socket may be silent. */
+    boolean isOverdue(long token) {
+        Ping ping = unansweredPings.get(token);
+        return ping != null && clock() - ping.at >= silence.toNanos();
+    }
+
+    /**
+     * Whether everything that Binance sent before this time, on the clock of
+     * {@link System#nanoTime}, is known to have arrived. The answer to a ping proves it. Other
+     * messages do not, because they may have been on their way for long.
+     */
+    boolean isCompleteUntil(long nanos) {
+        return completeUntilNanos != null && completeUntilNanos - nanos >= 0;
     }
 
     /** Whether a subscription was sent, or will be, and was not refused. */
@@ -180,11 +210,6 @@ final class BinanceSocket implements WebSocket.Listener {
     /** When the last message arrived, in epoch milliseconds. */
     long heardMs() {
         return heardMs;
-    }
-
-    /** When the last message arrived, on the clock of {@link System#nanoTime}. */
-    long heardNanos() {
-        return heardNanos;
     }
 
     /** Closes the socket. The owner hears nothing more of it. */
@@ -229,7 +254,7 @@ final class BinanceSocket implements WebSocket.Listener {
         Request request = outbox.poll();
         CompletableFuture<WebSocket> sent;
         if (request.symbols.isEmpty()) {
-            sent = webSocket.sendPing(ByteBuffer.allocate(0));
+            sent = webSocket.sendPing(ByteBuffer.allocate(Long.BYTES).putLong(request.id).flip());
         } else {
             unanswered.put(request.id, new Sent(request, clock()));
             sent = webSocket.sendText(BinanceMessages.request(request.id,
@@ -316,7 +341,9 @@ final class BinanceSocket implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onPong(WebSocket from, ByteBuffer data) {
-        received(from, new BinanceMessage.Other(), null, null);
+        // One that answers no ping of ours is allowed, and proves nothing.
+        received(from, data.remaining() == Long.BYTES
+                ? new BinanceMessage.Pong(data.getLong()) : new BinanceMessage.Other(), null, null);
         return null;
     }
 
@@ -331,12 +358,20 @@ final class BinanceSocket implements WebSocket.Listener {
         turns.take(() -> fail("broken: " + error));
     }
 
+    private void ponged(long token) {
+        Ping ping = unansweredPings.get(token);
+        if (ping != null) {
+            completeUntilNanos = ping.nanos;
+            // Binance may leave out the answers to earlier ones.
+            unansweredPings.headMap(token, true).clear();
+        }
+    }
+
     private void received(WebSocket from, BinanceMessage message, String text, IOException unreadable) {
         long receivedMs = System.currentTimeMillis();
         long receivedNanos = System.nanoTime();
         handle(from, () -> {
             heardMs = receivedMs;
-            heardNanos = receivedNanos;
             quietSince = clock();
             if (unreadable != null) {
                 owner.unreadable(this, text, unreadable);
@@ -375,6 +410,8 @@ final class BinanceSocket implements WebSocket.Listener {
             }
         } else if (message instanceof BinanceMessage.Reply(long id, boolean ok)) {
             answered(id, ok, receivedMs, receivedNanos);
+        } else if (message instanceof BinanceMessage.Pong(long token)) {
+            ponged(token);
         } else if (message instanceof BinanceMessage.ServerShutdown && !leaving) {
             leaving = true;
             owner.leaving(this);

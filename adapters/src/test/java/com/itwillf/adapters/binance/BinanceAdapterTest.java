@@ -12,6 +12,7 @@ import com.itwillf.adapters.testing.RecordingListener.Covered;
 import com.itwillf.adapters.testing.RecordingListener.Dropped;
 import com.itwillf.adapters.testing.RecordingListener.Gapped;
 import com.itwillf.adapters.testing.RecordingListener.Traded;
+import com.itwillf.core.market.ConnectionState;
 import com.itwillf.core.market.Gap;
 import com.itwillf.core.market.Instrument;
 import com.itwillf.core.market.MarketListener;
@@ -29,6 +30,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
@@ -186,6 +188,44 @@ class BinanceAdapterTest {
         assertEquals(1, binance.connections());
     }
 
+    @Test
+    void aTradeFromTheFutureDoesNotDistortLaterGaps() {
+        watch(A);
+        trade(A, 1);
+        tradeFromTheFuture(A, 2);
+        listener.awaitTrade(A, 2);
+        sleep(20);
+        trade(A, 3);
+        sleep(20);
+        trade(A, 5);
+        listener.awaitTrade(A, 5);
+
+        assertEquals(List.of(new Gap("binance", Set.of(A), timeOf(A, 3), timeOf(A, 5))), gaps());
+    }
+
+    @Test
+    void aTradeFromTheFutureDoesNotDelayCoverageAfterAReconnect() {
+        watch(A);
+        tradeFromTheFuture(A, 1);
+        listener.awaitTrade(A, 1);
+
+        binance.cutConnections();
+        listener.awaitCovered(A, 2);
+        long now = System.currentTimeMillis();
+        tradeFromTheFuture(A, 1); // Still recognised as a repetition.
+        trade(A, 2);
+        listener.awaitTrade(A, 2);
+
+        assertTrue(listener.calls(Covered.class).getLast().fromMs() <= now);
+        assertEquals(List.of(1L, 2L), listener.ids(A));
+    }
+
+    /** Always the same time, in the year 2100. */
+    private void tradeFromTheFuture(String symbol, long id) {
+        binance.sendToAll("{\"data\":{\"e\":\"aggTrade\",\"s\":\"" + symbol + "\",\"a\":" + id
+                + ",\"p\":\"2\",\"q\":\"3\",\"T\":4102444800000,\"m\":true}}");
+    }
+
     // Rotation
 
     @ParameterizedTest
@@ -218,6 +258,163 @@ class BinanceAdapterTest {
     }
 
     @Test
+    void rotationWaitsForAnOldSocketFurtherBehindThanTheOverlap() {
+        binance.delay(1_000);
+        watch(A, B);
+        binance.announceShutdown(); // Arrives, and starts the rotation, in 1,000 ms.
+        long start = System.nanoTime();
+
+        long id = 0;
+        long idOfA = 0;
+        while (binance.connections() < 2 || !binance.isClosed(0)) {
+            trade(B, ++id);
+            if (idOfA == 0 && System.nanoTime() - start > 800_000_000L) {
+                trade(A, ++idOfA); // Only the old socket gets this, and is late with it.
+            } else if (idOfA == 1 && binance.connections() == 2 && binance.isSubscribed(1, A)) {
+                trade(A, ++idOfA);
+            }
+            sleep(5);
+            assertTrue(id < 4_000, "no rotation");
+        }
+        trade(A, ++idOfA);
+        trade(B, ++id);
+        listener.awaitTrade(A, idOfA);
+        listener.awaitTrade(B, id);
+
+        assertEquals(List.of(1L, 2L, 3L), listener.ids(A));
+        assertEquals(LongStream.rangeClosed(1, id).boxed().toList(), listener.ids(B));
+        assertNothingLost();
+        assertEquals(1, coveredTimes(A));
+    }
+
+    @Test
+    void anOldSocketThatDiesBeforeItCatchesUpIsAGapForAQuietPair() {
+        binance.delay(1_000);
+        watch(A, B);
+        binance.announceShutdown();
+        long start = System.nanoTime();
+
+        long id = 0;
+        long subscribed = 0;
+        boolean tradedA = false;
+        // Well after the overlap, but before the old socket can answer the ping.
+        while (subscribed == 0 || System.nanoTime() - subscribed < 500_000_000L) {
+            trade(B, ++id);
+            if (!tradedA && System.nanoTime() - start > 800_000_000L) {
+                trade(A, 1); // Lost with the old socket.
+                tradedA = true;
+            }
+            if (subscribed == 0 && binance.connections() == 2 && binance.isSubscribed(1, B)) {
+                subscribed = System.nanoTime();
+            }
+            sleep(5);
+            assertTrue(id < 4_000, "no rotation");
+        }
+        binance.cutConnection(0);
+        listener.awaitCovered(A, 2);
+        trade(A, 2);
+        listener.awaitTrade(A, 2);
+
+        assertEquals(List.of(2L), listener.ids(A));
+        assertEquals(List.of(Set.of(A)), gaps().stream().filter(gap -> gap.toMs() == Gap.OPEN)
+                .map(Gap::symbols).toList());
+    }
+
+    @Test
+    void anOldSocketThatDoesNotAnswerThePingNeedsProofForEachPair() {
+        silence = Duration.ofSeconds(1);
+        binance.answerPings(false);
+        watch(A, B);
+        trade(B, 1);
+        listener.awaitTrade(B, 1);
+        binance.announceShutdown();
+        FakeBinance.await("subscription", () -> binance.connections() == 2 && binance.isSubscribed(1, B));
+        long subscribed = System.nanoTime();
+
+        long id = 1;
+        while (!binance.isClosed(0)) {
+            trade(B, ++id);
+            sleep(5);
+            assertTrue(id < 4_000, "no rotation");
+        }
+        assertTrue(System.nanoTime() - subscribed >= 900_000_000L, "the old socket got no time to answer");
+        listener.awaitCovered(A, 2);
+        trade(B, ++id);
+        listener.awaitTrade(B, id);
+
+        // The old socket cannot vouch for A. The ids of B speak for themselves.
+        assertEquals(List.of(Set.of(A)), gaps().stream().map(Gap::symbols).toList());
+        assertEquals(Gap.OPEN, gaps().getFirst().toMs());
+        assertEquals(LongStream.rangeClosed(1, id).boxed().toList(), listener.ids(B));
+        assertEquals(1, coveredTimes(B));
+        assertEquals(2, binance.connections());
+    }
+
+    private long coveredTimes(String symbol) {
+        return listener.calls(Covered.class).stream().filter(call -> call.pairs().contains(pair(symbol))).count();
+    }
+
+    @Test
+    void aNextSocketThatIsRefusedAPairDoesNotTakeOver() {
+        backoffMin = Duration.ofSeconds(1); // Leaves time to end the refusal before the next attempt.
+        watch(A, B);
+        binance.refusePair(B, true);
+        binance.announceShutdown();
+        FakeBinance.await("refusal", () -> binance.connections() == 2 && binance.isClosed(1));
+        binance.refusePair(B, false);
+        assertFalse(binance.isClosed(0), "the old socket must stay");
+        trade(A, 1);
+        trade(B, 1);
+
+        FakeBinance.await("replacement", () -> binance.connections() == 3 && binance.isClosed(0));
+        trade(A, 2);
+        trade(B, 2);
+        listener.awaitTrade(B, 2);
+
+        assertEquals(List.of(1L, 2L), listener.ids(A));
+        assertEquals(List.of(1L, 2L), listener.ids(B));
+        assertNothingLost();
+    }
+
+    @Test
+    void aNextSocketThatIsToldToLeaveIsReplacedAfterItTookOver() {
+        overlap = Duration.ofMillis(500);
+        watch(A);
+        binance.announceShutdown();
+        FakeBinance.await("subscription", () -> binance.connections() == 2 && binance.isSubscribed(1, A));
+        binance.announceShutdown(1);
+        trade(A, 1);
+        assertFalse(binance.isClosed(0), "the rotation was over too early for this test");
+
+        FakeBinance.await("replacement", () -> binance.isClosed(0));
+        trade(A, 2);
+        FakeBinance.await("second replacement", () -> binance.connections() == 3 && binance.isClosed(1));
+        trade(A, 3);
+        listener.awaitTrade(A, 3);
+
+        assertEquals(List.of(1L, 2L, 3L), listener.ids(A));
+        assertNothingLost();
+    }
+
+    @Test
+    void ourPingsCountTowardsTheMessageLimit() {
+        overlap = NEVER; // Every change of the pair list now causes another ping.
+        messageInterval = Duration.ofMillis(300);
+        silence = Duration.ofSeconds(10);
+        binance.pingEvery(Duration.ofHours(1));
+        watch(A);
+        binance.announceShutdown();
+        FakeBinance.await("ping", () -> binance.messagesOn(0).size() == 2);
+        list(A, B);
+        FakeBinance.await("second ping", () -> binance.messagesOn(0).size() == 4);
+        list(A, B, "CCCUSDT");
+        FakeBinance.await("third ping", () -> binance.messagesOn(0).size() == 6);
+
+        List<Long> messages = binance.messagesOn(0);
+        assertTrue(messages.get(5) - messages.get(0) >= 1_000_000_000L, "6 messages in a second");
+    }
+
+    @Test
     void aQuietPairIsNotLostInARotation() {
         rotateAfter = Duration.ofMillis(500);
         binance.pingEvery(Duration.ofMillis(1_500)); // Only our own ping gets a quick sign of life.
@@ -246,11 +443,13 @@ class BinanceAdapterTest {
     @Test
     void rotationSurvivesTheOldSocketDyingFirst() {
         overlap = Duration.ofSeconds(10);
+        binance.answerPings(false); // Only the ids can show that nothing is lost.
         watch(A);
         trade(A, 1);
+        listener.awaitTrade(A, 1);
         binance.announceShutdown();
-        binance.awaitConnections(2);
-        FakeBinance.await("subscription", () -> binance.isSubscribed(1, A));
+        // The ping shows that the adapter knows of the second subscription.
+        FakeBinance.await("ping", () -> binance.messagesOn(0).size() == 2);
         trade(A, 2);
         trade(A, 3);
 
@@ -553,6 +752,31 @@ class BinanceAdapterTest {
     }
 
     @Test
+    void aListenerThatBlocksDuringARotationIsNoMissingAnswer() {
+        silence = Duration.ofMillis(800);
+        binance.delay(500);
+        CountDownLatch release = new CountDownLatch(1);
+        BlockingListener blocking = new BlockingListener(release);
+        list(A, B);
+        start(blocking);
+        blocking.awaitCovered(B, 1);
+        binance.announceShutdown();
+        sleep(400);
+
+        trade(A, 1); // Reaches the listener after our ping was sent and before its answer.
+        FakeBinance.await("blocked listener", () -> blocking.blocked.get());
+        sleep(1_500);
+        release.countDown();
+        FakeBinance.await("replacement", () -> binance.isClosed(0));
+        trade(A, 2);
+        blocking.awaitTrade(A, 2);
+
+        assertEquals(List.of(), blocking.calls(Gapped.class));
+        assertEquals(List.of(1L, 2L), blocking.ids(A));
+        assertEquals(2, binance.connections());
+    }
+
+    @Test
     void aBlockedConnectionHoldsUpNeitherTheOthersNorClose() {
         pairsPerConnection = 1;
         CountDownLatch never = new CountDownLatch(1);
@@ -634,6 +858,126 @@ class BinanceAdapterTest {
         failing.awaitTrade(A, 2);
 
         assertEquals(1, binance.connections());
+    }
+
+    @Test
+    void aLostConnectionIsReportedAndReplacedWhateverTheListenerThrows() {
+        RecordingListener failing = new RecordingListener() {
+            @Override
+            public void onConnection(ConnectionState state) {
+                super.onConnection(state);
+                throw new AssertionError("expected by the test");
+            }
+        };
+        list(A);
+        start(failing);
+        failing.await("connection", () -> !failing.calls(Connected.class).isEmpty());
+
+        binance.cutConnections();
+        failing.awaitCovered(A, 2);
+
+        assertEquals(1, failing.calls(Gapped.class).size());
+    }
+
+    @Test
+    void aSecondCloseWaitsLikeTheFirst() throws InterruptedException {
+        SlowListener slow = blockInATrade();
+        Thread first = new Thread(adapter::close);
+        first.start();
+        sleep(200);
+        releaseLater(slow);
+
+        adapter.close();
+
+        assertTrue(slow.returned.get(), "close returned while the listener was still busy");
+        first.join();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anInterruptDoesNotCutCloseShort(boolean first) throws InterruptedException {
+        SlowListener slow = blockInATrade();
+        Thread other = new Thread(adapter::close);
+        if (!first) {
+            other.start();
+            sleep(100);
+        }
+        AtomicBoolean waited = new AtomicBoolean();
+        AtomicBoolean stillInterrupted = new AtomicBoolean();
+        Thread closing = new Thread(() -> {
+            adapter.close();
+            waited.set(slow.returned.get());
+            stillInterrupted.set(Thread.currentThread().isInterrupted());
+        });
+        closing.start();
+        sleep(100);
+        closing.interrupt();
+        releaseLater(slow);
+        closing.join();
+
+        assertTrue(waited.get(), "close returned while the listener was still busy");
+        assertTrue(stillInterrupted.get());
+        other.join();
+    }
+
+    @Test
+    void aListenerMayCloseWhileAnotherCloseWaitsForIt() throws InterruptedException {
+        CountDownLatch blocked = new CountDownLatch(1);
+        AtomicLong tookMs = new AtomicLong(-1);
+        list(A);
+        start(new RecordingListener() {
+            @Override
+            public void onTrade(int connection, Trade trade, long receivedMs) {
+                blocked.countDown();
+                sleep(300);
+                long start = System.nanoTime();
+                adapter.close();
+                tookMs.set((System.nanoTime() - start) / 1_000_000);
+            }
+        });
+        binance.awaitSubscribed(A);
+        sleep(100);
+        trade(A, 1);
+        blocked.await();
+
+        adapter.close();
+
+        assertTrue(tookMs.get() >= 0 && tookMs.get() < 300, "the listener's close took " + tookMs + " ms");
+    }
+
+    private SlowListener blockInATrade() {
+        SlowListener slow = new SlowListener();
+        list(A);
+        start(slow);
+        slow.awaitCovered(A, 1);
+        trade(A, 1);
+        slow.awaitTrade(A, 1);
+        return slow;
+    }
+
+    /** Before close() would interrupt the listener. */
+    private static void releaseLater(SlowListener slow) {
+        new Thread(() -> {
+            sleep(400);
+            slow.release.countDown();
+        }).start();
+    }
+
+    /** Stays in the first trade until released. */
+    private static final class SlowListener extends RecordingListener {
+        final CountDownLatch release = new CountDownLatch(1);
+        final AtomicBoolean returned = new AtomicBoolean();
+
+        @Override
+        public void onTrade(int connection, Trade trade, long receivedMs) {
+            super.onTrade(connection, trade, receivedMs);
+            try {
+                release.await();
+                returned.set(true);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     /** Blocks on the first trade of pair A, unless interrupted. */

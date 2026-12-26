@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.SynchronousQueue;
@@ -27,6 +28,8 @@ public final class BinanceAdapter implements ExchangeAdapter {
     /** How long {@link #close} waits for the listener, before it interrupts it and after that. */
     private static final Duration LISTENER_GRACE = Duration.ofSeconds(1);
     private static final Duration THREADS_GRACE = Duration.ofSeconds(1);
+    /** More than all of these together. */
+    private static final Duration CLOSE_LIMIT = Duration.ofSeconds(5);
 
     private final BinanceSettings settings;
     private final ScheduledThreadPoolExecutor timers;
@@ -35,6 +38,8 @@ public final class BinanceAdapter implements ExchangeAdapter {
     private final HttpClient streams;
     private final BinanceRest rest;
     private final Backoff firstList;
+    /** Zero once {@link #close} has done its work. */
+    private final CountDownLatch finished = new CountDownLatch(1);
 
     // Only used while the pair list is read, which happens once at a time.
     private final PairSlots distribution;
@@ -149,53 +154,77 @@ public final class BinanceAdapter implements ExchangeAdapter {
 
     /**
      * Returns within a few seconds, and nothing is delivered after that. A listener that still
-     * blocks after a second is interrupted.
+     * blocks after a second is interrupted. An interrupt of the caller does not cut the waiting
+     * short, or trades could follow after the return.
      */
     @Override
     public void close() {
         List<BinanceSlot> open;
+        boolean first;
         synchronized (this) {
-            if (closed) {
-                return;
-            }
+            first = !closed;
             closed = true;
             open = List.copyOf(slots);
         }
-        open.forEach(BinanceSlot::close);
-        timers.shutdownNow();
-        // An interrupt must not cut the waiting short, or trades could follow after the return.
-        boolean interrupted = Thread.interrupted();
-        try {
-            if (!ended(open)) {
-                workers.shutdownNow();
-                if (!ended(open)) {
-                    LOG.log(System.Logger.Level.WARNING, "The listener does not return, even when interrupted");
-                }
+        if (first) {
+            try {
+                close(open);
+            } finally {
+                finished.countDown();
             }
-            rest.close();
-            streams.shutdownNow();
-            streams.awaitTermination(THREADS_GRACE);
-            workers.shutdownNow();
-            workers.awaitTermination(THREADS_GRACE.toNanos(), TimeUnit.NANOSECONDS);
-        } catch (InterruptedException e) {
-            interrupted = true;
-        } finally {
-            rest.close();
-            streams.shutdownNow();
-            workers.shutdownNow();
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
+        } else if (open.stream().noneMatch(BinanceSlot::isCalling)) {
+            // The listener itself must not wait here, because the first call waits for it.
+            await(CLOSE_LIMIT, nanos -> finished.await(nanos, TimeUnit.NANOSECONDS));
         }
     }
 
+    private void close(List<BinanceSlot> open) {
+        open.forEach(BinanceSlot::close);
+        timers.shutdownNow();
+        if (!await(LISTENER_GRACE, nanos -> ended(open, nanos))) {
+            workers.shutdownNow();
+            if (!await(LISTENER_GRACE, nanos -> ended(open, nanos))) {
+                LOG.log(System.Logger.Level.WARNING, "The listener does not return, even when interrupted");
+            }
+        }
+        rest.close();
+        streams.shutdownNow();
+        await(THREADS_GRACE, nanos -> streams.awaitTermination(Duration.ofNanos(nanos)));
+        workers.shutdownNow();
+        await(THREADS_GRACE, nanos -> workers.awaitTermination(nanos, TimeUnit.NANOSECONDS));
+    }
+
     /** Whether every slot has made its last call to the listener. */
-    private static boolean ended(List<BinanceSlot> slots) throws InterruptedException {
-        long deadline = System.nanoTime() + LISTENER_GRACE.toNanos();
+    private static boolean ended(List<BinanceSlot> slots, long nanos) throws InterruptedException {
+        long deadline = System.nanoTime() + nanos;
         boolean ended = true;
         for (BinanceSlot slot : slots) {
             ended &= slot.awaitEnd(Math.max(0, deadline - System.nanoTime()));
         }
         return ended;
+    }
+
+    private interface Wait {
+        /** Returns false if the time ran out. */
+        boolean await(long nanos) throws InterruptedException;
+    }
+
+    /** Waits on after an interrupt, for the rest of the time, and then restores the flag. */
+    private static boolean await(Duration atMost, Wait wait) {
+        long deadline = System.nanoTime() + atMost.toNanos();
+        boolean interrupted = false;
+        try {
+            while (true) {
+                try {
+                    return wait.await(Math.max(0, deadline - System.nanoTime()));
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 }

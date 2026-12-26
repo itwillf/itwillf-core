@@ -57,6 +57,11 @@ final class Turns {
         return closed;
     }
 
+    /** Whether the caller is in a turn. */
+    boolean isMine() {
+        return lock.isHeldByCurrentThread();
+    }
+
     /** Whether the last turn ended in time. True if that turn is the caller's own. */
     boolean awaitEnd(long nanos) throws InterruptedException {
         if (!lock.tryLock(nanos, TimeUnit.NANOSECONDS)) {

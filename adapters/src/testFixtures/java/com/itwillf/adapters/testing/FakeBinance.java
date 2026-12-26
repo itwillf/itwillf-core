@@ -64,6 +64,7 @@ public final class FakeBinance implements FakeExchange {
     private final Set<String> refusedStreams = ConcurrentHashMap.newKeySet();
     private volatile boolean refusingConnections;
     private volatile boolean answering = true;
+    private volatile boolean answeringPings = true;
     private volatile Duration pingInterval = Duration.ofMillis(200);
     private volatile long[] delaysMs = {};
 
@@ -242,7 +243,12 @@ public final class FakeBinance implements FakeExchange {
     }
 
     public void announceShutdown() {
-        sendToAll("{\"e\":\"serverShutdown\",\"E\":" + System.currentTimeMillis() + "}");
+        connections.forEach(Connection::announceShutdown);
+    }
+
+    /** Only on the connection opened as number {@code index}, counted from 0. */
+    public void announceShutdown(int index) {
+        connections.get(index).announceShutdown();
     }
 
     // Connections
@@ -309,6 +315,11 @@ public final class FakeBinance implements FakeExchange {
         }
     }
 
+    /** Whether pings are answered. */
+    public void answerPings(boolean answer) {
+        answeringPings = answer;
+    }
+
     /** How often new connections are pinged. */
     public void pingEvery(Duration interval) {
         pingInterval = interval;
@@ -370,6 +381,10 @@ public final class FakeBinance implements FakeExchange {
 
         private void send(String text) {
             deliver(() -> session.sendText(text, Callback.NOOP));
+        }
+
+        private void announceShutdown() {
+            send("{\"e\":\"serverShutdown\",\"E\":" + System.currentTimeMillis() + "}");
         }
 
         private void deliver(Runnable message) {
@@ -465,6 +480,9 @@ public final class FakeBinance implements FakeExchange {
         @Override
         public void onWebSocketPing(ByteBuffer payload) {
             receivedNanos.add(System.nanoTime());
+            if (!answeringPings) {
+                return;
+            }
             ByteBuffer copy = ByteBuffer.allocate(payload.remaining()).put(payload).flip();
             deliver(() -> session.sendPong(copy, Callback.NOOP));
         }

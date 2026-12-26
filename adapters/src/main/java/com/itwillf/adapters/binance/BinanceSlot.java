@@ -75,6 +75,9 @@ final class BinanceSlot implements BinanceSocket.Owner {
         boolean counting;
         /** The last trade passed on. */
         long lastId = Long.MIN_VALUE;
+        /** Its time, as Binance gave it. Only good for recognising a repetition. */
+        long lastIdMs = -1;
+        /** Up to when trades were passed on. Never later than the clock here, whatever a trade says. */
         long lastTradeMs = -1;
         /** With how many pairs, at most, it shares a subscription message. */
         int batch = STREAMS_PER_MESSAGE;
@@ -118,6 +121,11 @@ final class BinanceSlot implements BinanceSocket.Owner {
     /** Stops at once, except for a call to the listener that has begun; see {@link #awaitEnd}. */
     void close() {
         turns.close();
+    }
+
+    /** Whether the caller is the listener, called by this slot. */
+    boolean isCalling() {
+        return turns.isMine();
     }
 
     /** Whether the last call to the listener returned in time. */
@@ -260,14 +268,13 @@ final class BinanceSlot implements BinanceSocket.Owner {
         if (socket == active) {
             report(true);
         } else {
-            // The answer proves that the active socket is not dead, even if nothing is traded.
-            active.ping();
-            takeOverAfterOverlap(System.nanoTime());
+            // The answer proves that the active socket has delivered all that the next one missed.
+            takeOverAfterOverlap(System.nanoTime(), active.ping());
         }
     }
 
-    /** Waits for a sign of life from the active socket too. Without one it fails before long. */
-    private void takeOverAfterOverlap(long settledNanos) {
+    /** Waits for the answer to this ping too. Without one the active socket fails. */
+    private void takeOverAfterOverlap(long settledNanos, long ping) {
         if (takeover != null) {
             takeover.cancel();
         }
@@ -275,10 +282,14 @@ final class BinanceSlot implements BinanceSocket.Owner {
             if (next == null || !next.isSettled()) {
                 return; // Comes back once it is settled again.
             }
-            if (active.heardNanos() - settledNanos >= 0) {
-                takeOver(Duration.ZERO);
+            if (active.isCompleteUntil(settledNanos)) {
+                takeOver();
+            } else if (active.isOverdue(ping)) {
+                BinanceSocket old = active;
+                old.discard();
+                failed(old, "it did not answer a ping");
             } else {
-                takeOverAfterOverlap(settledNanos);
+                takeOverAfterOverlap(settledNanos, ping);
             }
         });
     }
@@ -290,7 +301,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
             held.add(new Held(subscription, trade, receivedMs));
             if (held.size() > MAX_HELD_TRADES) {
                 LOG.log(System.Logger.Level.WARNING, "Connection {0} is replaced early: too many trades", number);
-                takeOver(settings.overlap());
+                takeOver();
             }
         } else if (!deliver(trade, receivedMs)) {
             tell(() -> listener.onAlive(number, receivedMs));
@@ -300,17 +311,19 @@ final class BinanceSlot implements BinanceSocket.Owner {
     /** Returns false if the trade was passed on before. */
     private boolean deliver(Trade trade, long receivedMs) {
         Pair pair = pairs.get(trade.symbol());
-        if (trade.id() <= pair.lastId && (pair.counting || trade.timeMs() <= pair.lastTradeMs)) {
+        if (trade.id() <= pair.lastId && (pair.counting || trade.timeMs() <= pair.lastIdMs)) {
             return false;
         }
         if (pair.counting && trade.id() - 1 > pair.lastId) {
-            Gap gap = new Gap("binance", Set.of(trade.symbol()), pair.lastTradeMs,
+            Gap gap = new Gap("binance", Set.of(trade.symbol()),
+                    Math.min(pair.lastTradeMs, trade.timeMs()),
                     Math.max(pair.lastTradeMs, trade.timeMs()));
             tell(() -> listener.onGap(number, gap));
         }
         pair.counting = true;
         pair.lastId = trade.id();
-        pair.lastTradeMs = Math.max(pair.lastTradeMs, trade.timeMs());
+        pair.lastIdMs = trade.timeMs();
+        pair.lastTradeMs = Math.max(pair.lastTradeMs, Math.min(trade.timeMs(), receivedMs));
         tell(() -> listener.onTrade(number, trade, receivedMs));
         return true;
     }
@@ -341,7 +354,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
             held = new ArrayList<>();
             openAfterBackoff();
         } else if (next != null) {
-            takeOver(settings.overlap());
+            takeOver();
         } else {
             active = null;
             report(false);
@@ -355,10 +368,10 @@ final class BinanceSlot implements BinanceSocket.Owner {
 
     /**
      * Makes the next socket the active one. A pair stays covered if nothing of it can be lost:
-     * either the trade ids show it, or the old socket was still alive {@code margin} after the new
-     * one began to receive the pair. The margin allows for an old socket that runs behind.
+     * either the trade ids show it, or the old socket has answered a ping from after the new one
+     * began to receive the pair.
      */
-    private void takeOver(Duration margin) {
+    private void takeOver() {
         BinanceSocket old = active;
         old.discard();
         active = next;
@@ -379,7 +392,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
         pairs.forEach((symbol, pair) -> {
             BinanceSocket.Subscription subscription = active.accepted(symbol);
             boolean unbroken = subscription != null && (pair.counting && traded.contains(symbol)
-                    || old.heardNanos() - subscription.acceptedNanos() >= margin.toNanos());
+                    || old.isCompleteUntil(subscription.acceptedNanos()));
             if (pair.covered && !unbroken) {
                 lost.add(pair);
             }
@@ -424,7 +437,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
             Pair pair = pairs.get(symbol);
             pair.announced = true;
             pair.covered = true;
-            // The exchange's clock may be ahead of ours.
+            // What the old socket delivered before a takeover may be later than the subscription.
             long fromMs = Math.max(active.accepted(symbol).completeFromMs(), pair.lastTradeMs + 1);
             byStart.computeIfAbsent(fromMs, start -> new HashSet<>()).add(pair.instrument);
         }
@@ -444,14 +457,14 @@ final class BinanceSlot implements BinanceSocket.Owner {
         }
         try {
             call.run();
-        } catch (RuntimeException e) {
-            // The connection is fine, and the state here must stay in step with it.
+        } catch (Throwable e) {
+            // Errors too: the connection is fine, and the state here must stay in step with it.
             logSometimes("The listener of connection " + number + " failed", e);
         }
     }
 
     /** At most once a minute, because every message may cause it. */
-    private void logSometimes(String message, Exception why) {
+    private void logSometimes(String message, Throwable why) {
         long now = System.nanoTime();
         if (now - lastLogNanos < LOG_INTERVAL.toNanos()) {
             suppressedLogs++;

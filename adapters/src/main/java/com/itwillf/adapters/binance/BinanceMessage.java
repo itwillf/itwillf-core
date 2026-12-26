@@ -13,6 +13,9 @@ sealed interface BinanceMessage {
         static final long NO_ID = -1;
     }
 
+    /** The answer to a ping that carried this number. */
+    record Pong(long token) implements BinanceMessage {}
+
     record ServerShutdown() implements BinanceMessage {}
 
     /** Anything we have no use for. */
