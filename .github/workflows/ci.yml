@@ -30,6 +30,13 @@ jobs:
       # Builds every module, runs all tests, and builds the UI into the web jar.
       - run: ./gradlew build
 
+      # The live page in a real browser, against the dev app and a throwaway database.
+      - name: Browser tests
+        working-directory: ui
+        run: |
+          npx playwright install --with-deps chromium
+          npm run e2e -- --trace off
+
       - name: Build container images
         run: |
           docker build -f deploy/web.Dockerfile -t itwillf-web .

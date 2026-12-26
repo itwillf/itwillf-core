@@ -17,11 +17,11 @@ The spec covers several subsystems, so each build step gets its own plan. A plan
 | Step | Plan covers | Must also include |
 | --- | --- | --- |
 | **1 (this plan)** | `store`, event record, web app, page, test events | |
-| 2 | Binance adapter, bars, history | `bar_chunk` table; cleanup job for every table in section 10; the pipeline running tests and then migrations before a deploy; first load test of bars alone |
-| 3 | Backfill, detection, events, replay | `Wording`; at most one small numeric update every 2 s per event; set `ITWILLF_LIVE=true` and remove the placeholder page |
+| 2 | Binance adapter, bars, history | `bar_chunk` table; cleanup job for every table in section 10; the pipeline running tests and then migrations before a deploy; first load test of bars alone; reject symbols containing NUL (PostgreSQL cannot store them and the whole batch rolls back); a higher `socketTimeout` for migrations longer than 10 s |
+| 3 | Backfill, detection, events, replay | `Wording`; at most one small numeric update every 2 s per event; set `ITWILLF_LIVE=true` and remove the placeholder page; keep the previous build's assets available during a rolling deploy; a way to clear rows lost in a database restore from pages that slept through it |
 | 4 | Bybit adapter, coin identity | `coin_link` table; events closed as `MERGED` |
-| 5 | Telegram, publisher lock, handover, pipeline | `telegram_message` table; the advisory lock around `EventStore.claim()` |
-| 6 | Load test, tuning, acceptance | 2,000 open pages per web machine |
+| 5 | Telegram, publisher lock, handover, pipeline | `telegram_message` table; the advisory lock around `EventStore.claim()`; a test with two publishers writing at the same time |
+| 6 | Load test, tuning, acceptance | 2,000 open pages per web machine; more than 256 clients that stop reading; a limit on open sockets per address; `closeAll` at 2,000 clients; a client that only answers pings stays connected |
 
 Before step 2 the maintainer must provide the Fly apps, a deploy token for both, and the production database (section 11.4). Step 1 needs none of them.
 

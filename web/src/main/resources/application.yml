@@ -10,3 +10,7 @@ management:
     web:
       exposure:
         include: health
+
+# The live page and its API exist only with itwillf.live=true (ITWILLF_LIVE), which needs a database.
+itwillf:
+  database-url: ${DATABASE_URL:}

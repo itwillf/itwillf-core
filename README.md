@@ -14,18 +14,19 @@ One repository, one Gradle build, two deployable apps.
 | --- | --- |
 | `intent/` | The product intent and the design spec. |
 | `core/` | Plain Java: event model, detectors, exchange adapter interfaces. No Spring. |
+| `store/` | PostgreSQL storage for events, shared by the apps. Plain Java, no Spring. |
 | `adapters/` | Exchange collectors, one subpackage per exchange (`binance`, `bybit`). |
 | `scanner/` | Spring Boot app: streams, detection, events, Telegram. Fly app `itwillf-scanner`. |
 | `web/` | Spring Boot app: REST API, WebSocket, serves the built page. Fly app `itwillf-web`. |
 | `ui/` | The page: React + TypeScript + Vite. Built into `web`'s static resources. |
 | `deploy/` | Dockerfiles and Fly.io configs for both apps. |
 
-Dependencies point one way: `scanner` → `adapters` → `core`, and `web` → `core`.
+Dependencies point one way: `scanner` → `adapters` → `core`, and `web` → `store` → `core`.
 A new exchange only touches `adapters` and redeploys `scanner`.
 
 ## Build and run
 
-Needs JDK 21 and Node 22.
+Needs JDK 21, Node 22 and a running Docker daemon (the tests start PostgreSQL in it).
 
 ```sh
 ./gradlew build                 # all modules, all tests, UI bundled into the web jar
@@ -35,6 +36,20 @@ Needs JDK 21 and Node 22.
 
 For UI work, run `npm run dev` in `ui/` next to `:web:bootRun`. Vite forwards `/api` and
 `/ws` to port 8080. Add `-PskipUi` to a Gradle build to leave the UI out.
+
+`bootRun` shows the placeholder page. The live page needs `ITWILLF_LIVE=true` and a
+`DATABASE_URL`, which production does not have yet. To see it with made-up events on a
+throwaway database, on http://localhost:8080:
+
+```sh
+./gradlew :web:bootTestRun --args='--demo=true'
+```
+
+Without `--demo=true` it starts empty; `POST /test/events` and `POST /test/status` take one
+event or scanner status as JSON. None of this is part of the shipped app.
+
+Browser tests, in `ui/`: `npm ci`, `npx playwright install chromium` once, then
+`npm run e2e`. They start the same app themselves, so port 8080 must be free.
 
 ## Deploy
 

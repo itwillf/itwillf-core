@@ -5,10 +5,12 @@ plugins {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":store"))
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-websocket")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     testImplementation("org.springframework.boot:spring-boot-starter-test")
+    testImplementation(testFixtures(project(":store")))
 }
 
 // Build the React page and package it as static resources, so page, API and
@@ -31,8 +33,23 @@ val buildUi by tasks.registering(Exec::class) {
     workingDir = uiDir.asFile
     commandLine(npm, "run", "build")
     inputs.dir(uiDir.dir("src"))
-    inputs.files(uiDir.file("index.html"), uiDir.file("package.json"), uiDir.file("vite.config.ts"))
+    inputs.dir(uiDir.dir("public"))
+    inputs.files(
+        uiDir.file("index.html"), uiDir.file("live.html"),
+        uiDir.file("package.json"), uiDir.file("vite.config.ts"))
     outputs.dir(uiDir.dir("dist"))
+}
+
+val testUi by tasks.registering(Exec::class) {
+    dependsOn(npmCi)
+    workingDir = uiDir.asFile
+    commandLine(npm, "test")
+}
+
+if (!skipUi) {
+    tasks.check {
+        dependsOn(testUi)
+    }
 }
 
 tasks.processResources {

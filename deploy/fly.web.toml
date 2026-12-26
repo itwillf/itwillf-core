@@ -6,6 +6,9 @@ primary_region = "fra" # Binance and Bybit refuse US IPs; stay in Europe.
 [build]
   dockerfile = "web.Dockerfile"
 
+[env]
+  ITWILLF_LIVE = "false" # no database in production yet
+
 [deploy]
   strategy = "rolling"
 
@@ -15,6 +18,12 @@ primary_region = "fra" # Binance and Bybit refuse US IPs; stay in Europe.
   auto_stop_machines = "off"
   auto_start_machines = true
   min_machines_running = 2 # one machine keeps serving while the other is replaced
+
+  # Every open page holds a connection, and Fly's default soft limit is 20.
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 2000
+    hard_limit = 2500
 
   [[http_service.checks]]
     method = "GET"
