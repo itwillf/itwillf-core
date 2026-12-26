@@ -312,7 +312,7 @@ At least two machines, rolling deploys, HTTP health check. Shutdown closes WebSo
 
 ### 11.3 Pipeline
 
-`deploy.yml` today deploys only the web app, and does not wait for CI. Change it to: run all tests; then migrations; then the scanner; then the web app. Each app deploys only when something it is built from changed. Any failure stops the rest. Only one deploy runs at a time.
+`deploy.yml` today runs all tests, then deploys the scanner and the web app independently. Once there are migrations, change it to: run all tests; then migrations; then the scanner; then the web app. Each app deploys only when something it is built from changed. Any failure stops the rest. Only one deploy runs at a time.
 
 ### 11.4 Environments and accounts
 
