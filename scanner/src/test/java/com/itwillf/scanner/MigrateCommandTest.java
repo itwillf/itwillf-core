@@ -66,6 +66,7 @@ class MigrateCommandTest {
 
             assertNotEquals(0, result.exitCode, result.output);
             assertFalse(result.output.contains("s3cret"), result.output);
+            assertFalse(result.output.contains("jdbc:postgresql"), result.output);
         }
     }
 

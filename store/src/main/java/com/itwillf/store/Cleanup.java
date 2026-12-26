@@ -1,5 +1,7 @@
 package com.itwillf.store;
 
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import javax.sql.DataSource;
@@ -18,6 +20,13 @@ public final class Cleanup {
     /** 3.5 GB of the 5 GB that the database may hold. */
     private static final long MAX_BYTES = 3_500_000_000L;
 
+    /**
+     * How many rows one statement deletes. Each must end well within the 10 s that a connection
+     * waits for an answer, also after a long stop, or the same delete would fail again and again.
+     */
+    private static final int BLOCKS_PER_BATCH = 200;
+    private static final int ROWS_PER_BATCH = 1_000;
+
     private final DataSource dataSource;
     private final long maxBytes;
 
@@ -34,51 +43,64 @@ public final class Cleanup {
         this.maxBytes = maxBytes;
     }
 
-    /** Each table is a transaction of its own, so a failure keeps what was done before it. */
+    /** Each batch is a transaction of its own, so a failure keeps what was done before it. */
     public Result run(Instant now) {
         // Before the events, which would take their revisions with them uncounted.
-        int revisions = deleteBefore("delete from event_revision where at < ?", now.minus(REVISIONS_KEPT));
-        int events = deleteBefore("delete from event where updated_at < ?", now.minus(EVENTS_KEPT));
-        int bars = deleteBefore("delete from bar_chunk where bar_seconds = 10 and start_at < ?",
+        int revisions = deleteBefore("event_revision", "at < ?", ROWS_PER_BATCH, now.minus(REVISIONS_KEPT));
+        int events = deleteBefore("event", "updated_at < ?", ROWS_PER_BATCH, now.minus(EVENTS_KEPT));
+        int bars = deleteBefore("bar_chunk", "bar_seconds = 10 and start_at < ?", BLOCKS_PER_BATCH,
                 now.minus(TEN_SECOND_BARS_KEPT))
-                + deleteBefore("delete from bar_chunk where bar_seconds = 60 and start_at < ?",
+                + deleteBefore("bar_chunk", "bar_seconds = 60 and start_at < ?", BLOCKS_PER_BATCH,
                 now.minus(MINUTE_BARS_KEPT))
                 + deleteBarsForSpace();
         return new Result(events, revisions, bars);
     }
 
-    private int deleteBefore(String sql, Instant before) {
-        return EventStore.inTransaction(dataSource, connection -> {
-            try (var statement = connection.prepareStatement(sql)) {
-                Publisher.setInstant(statement, 1, before);
-                return statement.executeUpdate();
-            }
-        });
+    private int deleteBefore(String table, String condition, int batch, Instant before) {
+        // By ctid, so that a row that changes in the meantime is left for the next run.
+        return deleteInBatches("delete from " + table + " where ctid = any(array(select ctid from " + table
+                + " where " + condition + " limit " + batch + "))", batch,
+                statement -> Publisher.setInstant(statement, 1, before));
     }
 
     /**
-     * Keeps the newest bars that fit. Counts the blocks themselves, because the files of a table,
-     * and so {@code pg_database_size}, do not shrink after a delete: PostgreSQL only uses the space
-     * again. Going by the files would delete all history.
+     * Keeps the newest bars that fit, and deletes the oldest first. Counts the blocks themselves,
+     * because the files of a table, and so {@code pg_database_size}, do not shrink after a delete:
+     * PostgreSQL only uses the space again. Going by the files would delete all history.
      */
     private int deleteBarsForSpace() {
-        return EventStore.inTransaction(dataSource, connection -> {
-            try (var statement = connection.prepareStatement("""
-                    delete from bar_chunk using (
-                      select exchange, bar_seconds, start_at, sum(pg_column_size(body))
-                        over (order by start_at desc, bar_seconds, exchange) as bytes_from_here_on
-                      from bar_chunk) sized
-                    where bar_chunk.exchange = sized.exchange
-                      and bar_chunk.bar_seconds = sized.bar_seconds
-                      and bar_chunk.start_at = sized.start_at
-                      and bytes_from_here_on > ? - (
-                        select sum(pg_total_relation_size(oid)) from pg_class
-                        where relkind = 'r' and relnamespace = current_schema()::regnamespace
-                          and relname <> 'bar_chunk')
-                    """)) {
-                statement.setLong(1, maxBytes);
-                return statement.executeUpdate();
-            }
-        });
+        return deleteInBatches("""
+                delete from bar_chunk where ctid = any(array(
+                  select row_id from (
+                    select ctid as row_id, sum(pg_column_size(body))
+                      over (order by start_at desc, bar_seconds, exchange) as bytes_from_here_on
+                    from bar_chunk) sized
+                  where bytes_from_here_on > ? - (
+                    select sum(pg_total_relation_size(oid)) from pg_class
+                    where relkind = 'r' and relnamespace = current_schema()::regnamespace
+                      and relname <> 'bar_chunk')
+                  order by bytes_from_here_on desc
+                  limit %d))
+                """.formatted(BLOCKS_PER_BATCH), BLOCKS_PER_BATCH, statement -> statement.setLong(1, maxBytes));
+    }
+
+    private interface Parameters {
+        void set(PreparedStatement statement) throws SQLException;
+    }
+
+    /** Repeats a statement that deletes at most {@code batch} rows until it finds fewer. */
+    private int deleteInBatches(String sql, int batch, Parameters parameters) {
+        int total = 0;
+        int deleted;
+        do {
+            deleted = EventStore.inTransaction(dataSource, connection -> {
+                try (var statement = connection.prepareStatement(sql)) {
+                    parameters.set(statement);
+                    return statement.executeUpdate();
+                }
+            });
+            total += deleted;
+        } while (deleted == batch);
+        return total;
     }
 }

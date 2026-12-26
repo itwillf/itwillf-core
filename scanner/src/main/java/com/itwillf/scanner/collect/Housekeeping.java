@@ -13,16 +13,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Rolls minutes up into hours every 10 minutes, and deletes old rows every hour. The first round,
- * a minute after the start, does both, so that frequent deploys do not put the deleting off.
+ * Rolls minutes up into hours and then deletes old rows, once an hour. The first round comes a
+ * minute after the start, so that frequent deploys do not put this off.
  */
 final class Housekeeping implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(Housekeeping.class);
 
     private static final Duration FIRST = Duration.ofMinutes(1);
-    private static final Duration INTERVAL = Duration.ofMinutes(10);
-    private static final int ROUNDS_PER_CLEANUP = 6;
+    private static final Duration INTERVAL = Duration.ofHours(1);
 
     private final String exchange;
     private final BarStore store;
@@ -30,7 +29,6 @@ final class Housekeeping implements AutoCloseable {
     private final Clock clock;
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().name("housekeeping").daemon().factory());
-    private int round;
 
     Housekeeping(String exchange, BarStore store, Cleanup cleanup, Clock clock) {
         this.exchange = requireNonNull(exchange, "exchange");
@@ -45,11 +43,8 @@ final class Housekeeping implements AutoCloseable {
 
     /** One round. Rolls up first, because the cleanup deletes minutes. */
     void run() {
-        boolean cleanupDue = round++ % ROUNDS_PER_CLEANUP == 0;
         attempt("roll up price history", () -> store.rollUp(exchange, clock.instant()));
-        if (cleanupDue) {
-            attempt("delete old rows", () -> log.info("Deleted old rows: {}", cleanup.run(clock.instant())));
-        }
+        attempt("delete old rows", () -> log.info("Deleted old rows: {}", cleanup.run(clock.instant())));
     }
 
     /** Nothing thrown may get out, or the timer would never run again. */

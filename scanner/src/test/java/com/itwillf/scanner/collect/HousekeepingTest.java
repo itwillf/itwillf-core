@@ -71,16 +71,14 @@ class HousekeepingTest {
     }
 
     @Test
-    void deletesOnlyOnceAnHour() {
+    void everyRoundRollsUpAndDeletes() {
         housekeeping.run();
         put(OLD);
-        for (int i = 0; i < 5; i++) {
-            housekeeping.run();
-        }
-        assertEquals(1, count(10));
 
         housekeeping.run();
+
         assertEquals(0, count(10));
+        assertEquals(1, count(60));
     }
 
     private void put(Instant start) {

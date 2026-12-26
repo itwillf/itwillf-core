@@ -4,6 +4,9 @@
 # a second scanner as a spare. Port 8081 only answers Fly health checks.
 app = "itwillf-scanner"
 primary_region = "fra" # Binance and Bybit refuse US IPs; stay in Europe.
+# How long a stopping machine may take to hand over and store its last minute. The parts of the app
+# limit themselves to about 10 s together. Fly's default is 5 s.
+kill_timeout = "30s"
 
 [build]
   dockerfile = "scanner.Dockerfile"

@@ -16,7 +16,7 @@ import java.util.Locale;
 import javax.sql.DataSource;
 
 /**
- * Every write to the store. Each one is a single transaction that fails with
+ * Every write of events and of the scanner status. Each one is a single transaction that fails with
  * {@link StalePublisherException} once a newer publisher has claimed the store, and that
  * notifies the {@code itwillf} channel when it commits.
  */

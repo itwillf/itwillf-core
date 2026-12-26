@@ -68,7 +68,7 @@ class CollectorTest {
     void aRestartFillsTheRestOfTheMinute() throws InterruptedException {
         // Both bars must be in one minute, with one in between for the restart.
         long intoMinuteMs = System.currentTimeMillis() % 60_000;
-        if (intoMinuteMs > 25_000) {
+        if (intoMinuteMs > 10_000) {
             Thread.sleep(60_000 - intoMinuteMs);
         }
         long firstMs;

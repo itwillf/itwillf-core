@@ -92,7 +92,7 @@ public final class Database {
             throw badUrl();
         }
         boolean postgres = "postgresql".equals(uri.getScheme()) || "postgres".equals(uri.getScheme());
-        if (!postgres || uri.getHost() == null) {
+        if (!postgres || uri.getHost() == null || uri.getPort() > 65_535) {
             throw badUrl();
         }
 

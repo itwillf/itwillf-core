@@ -92,6 +92,52 @@ class CleanupTest {
         assertEquals("1", query("select count(*) from event_revision"));
     }
 
+    @Test
+    void deletesInBatchesThatEachCommit() throws SQLException {
+        execute("create table batch (tx xid8 default pg_current_xact_id(), source text, deleted int)");
+        execute("""
+                create function log_batch() returns trigger language plpgsql as $$ begin
+                  insert into batch (source, deleted) select tg_table_name, count(*) from gone;
+                  return null;
+                end $$""");
+        for (String table : List.of("bar_chunk", "event_revision", "event")) {
+            execute("create trigger log_batch after delete on " + table
+                    + " referencing old table as gone for each statement execute function log_batch()");
+        }
+        publish(1, 1);
+        String event = query("select id from event");
+        execute("insert into event_revision select '" + event + "', n + 1000, timestamptz '" + NOW
+                + "' - interval '31 days', '{}' from generate_series(1, 1100) n");
+        execute("insert into event select gen_random_uuid(), n + 1000, 'X', 'move', 'ended', at, at, true, '{}'"
+                + " from generate_series(1, 1100) n, (select timestamptz '" + NOW + "' - interval '366 days' as at) t");
+        execute("insert into bar_chunk select 'binance', 10, timestamptz '" + NOW
+                + "' - interval '4 days' - n * interval '1 minute', '\\x01' from generate_series(1, 450) n");
+
+        assertEquals(new Cleanup.Result(1_100, 1_100, 450), new Cleanup(pool).run(NOW));
+        assertEquals("1000 100", batches("event"));
+        assertEquals("1000 100", batches("event_revision"));
+        assertEquals("200 200 50", batches("bar_chunk"));
+
+        execute("truncate batch");
+        execute("insert into bar_chunk select 'binance', 10, timestamptz '" + NOW
+                + "' - n * interval '1 minute', '\\x01' from generate_series(1, 450) n");
+
+        assertEquals(new Cleanup.Result(0, 0, 450), new Cleanup(pool, 1).run(NOW));
+        assertEquals("200 200 50", batches("bar_chunk"));
+    }
+
+    /** How many rows each transaction deleted. Those that deleted none are left out. */
+    private String batches(String table) throws SQLException {
+        return query("select string_agg(deleted::text, ' ' order by tx) from (select tx, sum(deleted) as deleted"
+                + " from batch where source = '" + table + "' and deleted > 0 group by tx) b");
+    }
+
+    private void execute(String sql) throws SQLException {
+        try (Connection connection = Database.connect(url); var statement = connection.createStatement()) {
+            statement.execute(sql);
+        }
+    }
+
     /** An event, and its first revision, last updated this many days ago. */
     private void publish(int number, int daysAgo) {
         Instant at = NOW.minus(Duration.ofDays(daysAgo));
