@@ -61,6 +61,19 @@ class BinanceMessagesTest {
     }
 
     @Test
+    void readsTheFirstTradeId() throws IOException {
+        assertEquals(new BinanceMessage.AggTrade(
+                new Trade("binance", "BNBBTC", 0.001, 100, Side.SELL, 1672515782136L, 0)),
+                parse(TRADE.replace("12345", "0")));
+    }
+
+    @Test
+    void ignoresANumberTooLargeInAFieldItDoesNotRead() throws IOException {
+        assertEquals(trade(Side.SELL),
+                parse(TRADE.replace("\"M\":true", "\"M\":true,\"Z\":99999999999999999999999")));
+    }
+
+    @Test
     void refusesATradeWithFieldsMissingOrImpossible() {
         String[][] changes = {
                 {"\"s\":\"BNBBTC\",", ""}, {"\"a\":12345,", ""}, {"\"p\":\"0.001\",", ""},
@@ -69,7 +82,8 @@ class BinanceMessagesTest {
                 {"\"0.001\"", "\"Infinity\""}, {"\"0.001\"", "\"abc\""}, {"\"0.001\"", "\"\""},
                 {"\"0.001\"", "null"}, {"\"100\"", "\"1e999\""}, {"\"BNBBTC\"", "null"},
                 {"\"BNBBTC\"", "{}"}, {"12345", "\"12345\""}, {"12345", "99999999999999999999"},
-                {"1672515782136", "1.5"}, {"\"m\":true", "\"m\":\"true\""}};
+                {"1672515782136", "1.5"}, {"\"m\":true", "\"m\":\"true\""},
+                {"1672515782136", "0"}, {"1672515782136", "-1"}, {"12345", "-5"}};
         for (String[] change : changes) {
             String text = TRADE.replace(change[0], change[1]);
             assertThrows(IOException.class, () -> parse(text), text);

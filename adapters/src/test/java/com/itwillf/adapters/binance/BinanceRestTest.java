@@ -150,6 +150,17 @@ class BinanceRestTest {
         }
     }
 
+    @Test
+    void waitsNoLongerThanTheLongestBan() {
+        status = 418;
+        retryAfter = "259200";
+        assertEquals(Duration.ofDays(3), rateLimit().retryAfter());
+        for (String tooLong : new String[] {"259201", "9223372036854775807", "99999999999999999999"}) {
+            retryAfter = tooLong;
+            assertEquals(Duration.ofDays(3), rateLimit().retryAfter(), tooLong);
+        }
+    }
+
     private RateLimitedException rateLimit() {
         return assertThrows(RateLimitedException.class, this::instruments);
     }

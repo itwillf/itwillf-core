@@ -3,6 +3,7 @@ package com.itwillf.adapters.binance;
 import com.itwillf.core.market.Instrument;
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -24,6 +25,8 @@ final class BinanceRest implements AutoCloseable {
     private static final System.Logger LOG = System.getLogger(BinanceRest.class.getName());
     private static final JsonFactory JSON = new JsonFactory();
     private static final Duration DEFAULT_RETRY_AFTER = Duration.ofSeconds(60);
+    /** Binance's longest ban. */
+    private static final Duration LONGEST_RETRY_AFTER = Duration.ofDays(3);
 
     private final URI exchangeInfo;
     private final Duration requestTimeout;
@@ -85,12 +88,13 @@ final class BinanceRest implements AutoCloseable {
     }
 
     private static Duration retryAfter(HttpResponse<?> response) {
-        try {
-            long seconds = Long.parseLong(response.headers().firstValue("Retry-After").orElse(""));
-            return seconds < 0 ? DEFAULT_RETRY_AFTER : Duration.ofSeconds(seconds);
-        } catch (NumberFormatException e) {
+        String seconds = response.headers().firstValue("Retry-After").orElse("");
+        if (!seconds.matches("[0-9]+")) {
             return DEFAULT_RETRY_AFTER;
         }
+        // BigInteger, so that a number too long for a long is capped like any other.
+        BigInteger longest = BigInteger.valueOf(LONGEST_RETRY_AFTER.toSeconds());
+        return Duration.ofSeconds(new BigInteger(seconds).min(longest).longValue());
     }
 
     private static List<Instrument> readPairList(InputStream body) throws IOException {

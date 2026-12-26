@@ -74,16 +74,15 @@ final class BinanceMessages {
         for (String name = parser.nextName(); name != null; name = parser.nextName()) {
             JsonToken value = parser.nextToken();
             String string = value == JsonToken.VALUE_STRING ? parser.getString() : null;
-            Long number = value == JsonToken.VALUE_NUMBER_INT ? parser.getLongValue() : null;
             switch (name) {
                 case "e" -> fields.event = string;
                 case "s" -> fields.symbol = string;
                 case "p" -> fields.price = string;
                 case "q" -> fields.quantity = string;
-                case "a" -> fields.tradeId = number;
-                case "T" -> fields.timeMs = number;
+                case "a" -> fields.tradeId = number(parser);
+                case "T" -> fields.timeMs = number(parser);
                 case "m" -> fields.buyerIsMaker = value.isBoolean() ? parser.getBooleanValue() : null;
-                case "id" -> fields.requestId = number;
+                case "id" -> fields.requestId = number(parser);
                 case "result" -> fields.result = true;
                 case "error", "code" -> fields.error = true;
                 case "data" -> {
@@ -95,6 +94,11 @@ final class BinanceMessages {
             }
             parser.skipChildren();
         }
+    }
+
+    /** Converted only for the fields we read: an ignored one may not fit in a long. */
+    private static Long number(JsonParser parser) {
+        return parser.currentToken() == JsonToken.VALUE_NUMBER_INT ? parser.getLongValue() : null;
     }
 
     private static BinanceMessage message(Fields fields) throws IOException {
@@ -117,6 +121,9 @@ final class BinanceMessages {
         if (fields.symbol == null || fields.price == null || fields.quantity == null
                 || fields.tradeId == null || fields.timeMs == null || fields.buyerIsMaker == null) {
             throw new IOException("Binance trade with a field missing");
+        }
+        if (fields.timeMs <= 0 || fields.tradeId < 0) {
+            throw new IOException("Binance trade with an impossible time or id");
         }
         // When the buyer's order was resting on the book, the seller took it.
         Side takerSide = fields.buyerIsMaker ? Side.SELL : Side.BUY;
