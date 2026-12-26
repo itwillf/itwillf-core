@@ -5,4 +5,5 @@ plugins {
 
 dependencies {
     api(project(":core"))
+    implementation("tools.jackson.core:jackson-core")
 }

@@ -1,0 +1,101 @@
+package com.itwillf.adapters.binance;
+
+import com.itwillf.core.market.Side;
+import com.itwillf.core.market.Trade;
+import java.io.IOException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.ObjectReadContext;
+import tools.jackson.core.json.JsonFactory;
+
+/** Reads stream messages in one pass, because thousands arrive every second. */
+final class BinanceMessages {
+
+    private static final JsonFactory JSON = new JsonFactory();
+
+    private BinanceMessages() {
+    }
+
+    /** The fields we look at, wherever a message carries them. */
+    private static final class Fields {
+        String event;
+        String symbol;
+        String price;
+        String quantity;
+        Long tradeId;
+        Long timeMs;
+        Boolean buyerIsMaker;
+        Long requestId;
+        boolean result;
+        boolean error;
+    }
+
+    static BinanceMessage parse(String text) throws IOException {
+        try (JsonParser parser = JSON.createParser(ObjectReadContext.empty(), text)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
+                throw new IOException("Binance message is not a JSON object");
+            }
+            Fields fields = new Fields();
+            read(parser, fields, true);
+            if (parser.nextToken() != null) {
+                throw new IOException("Binance message has text after its end");
+            }
+            return message(fields);
+        } catch (RuntimeException e) {
+            // Jackson 3 and the Trade constructor both report bad input with unchecked exceptions.
+            throw new IOException("Unreadable Binance message", e);
+        }
+    }
+
+    /** Reads the rest of an object. The envelope of a combined stream keeps the event under "data". */
+    private static void read(JsonParser parser, Fields fields, boolean envelope) {
+        for (String name = parser.nextName(); name != null; name = parser.nextName()) {
+            JsonToken value = parser.nextToken();
+            String string = value == JsonToken.VALUE_STRING ? parser.getString() : null;
+            Long number = value == JsonToken.VALUE_NUMBER_INT ? parser.getLongValue() : null;
+            switch (name) {
+                case "e" -> fields.event = string;
+                case "s" -> fields.symbol = string;
+                case "p" -> fields.price = string;
+                case "q" -> fields.quantity = string;
+                case "a" -> fields.tradeId = number;
+                case "T" -> fields.timeMs = number;
+                case "m" -> fields.buyerIsMaker = value.isBoolean() ? parser.getBooleanValue() : null;
+                case "id" -> fields.requestId = number;
+                case "result" -> fields.result = true;
+                case "error", "code" -> fields.error = true;
+                case "data" -> {
+                    if (envelope && value == JsonToken.START_OBJECT) {
+                        read(parser, fields, false);
+                    }
+                }
+                default -> { }
+            }
+            parser.skipChildren();
+        }
+    }
+
+    private static BinanceMessage message(Fields fields) throws IOException {
+        if ("aggTrade".equals(fields.event)) {
+            return trade(fields);
+        }
+        if ("serverShutdown".equals(fields.event)) {
+            return new BinanceMessage.ServerShutdown();
+        }
+        if (fields.event == null && fields.requestId != null && (fields.result || fields.error)) {
+            return new BinanceMessage.Reply(fields.requestId, !fields.error);
+        }
+        return new BinanceMessage.Other();
+    }
+
+    private static BinanceMessage trade(Fields fields) throws IOException {
+        if (fields.symbol == null || fields.price == null || fields.quantity == null
+                || fields.tradeId == null || fields.timeMs == null || fields.buyerIsMaker == null) {
+            throw new IOException("Binance trade with a field missing");
+        }
+        // When the buyer's order was resting on the book, the seller took it.
+        Side takerSide = fields.buyerIsMaker ? Side.SELL : Side.BUY;
+        return new BinanceMessage.AggTrade(new Trade("binance", fields.symbol, Double.parseDouble(fields.price),
+                Double.parseDouble(fields.quantity), takerSide, fields.timeMs, fields.tradeId));
+    }
+}
