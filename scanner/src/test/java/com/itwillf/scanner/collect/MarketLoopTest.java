@@ -1,0 +1,266 @@
+package com.itwillf.scanner.collect;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.itwillf.core.market.Bar;
+import com.itwillf.core.market.BarChunk;
+import com.itwillf.core.market.Gap;
+import com.itwillf.core.market.Instrument;
+import com.itwillf.core.market.Side;
+import com.itwillf.core.market.Trade;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Set;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+/** Holds the loop up by starting it only once the queue is full. */
+class MarketLoopTest {
+
+    private static final long MINUTE = Instant.parse("2026-12-25T10:00:00Z").toEpochMilli();
+    private static final Clock CLOCK = Clock.fixed(Instant.ofEpochMilli(MINUTE), ZoneOffset.UTC);
+    private static final Instrument BTC = new Instrument("binance", "BTCUSDT", "BTC", "USDT");
+    private static final Instrument ETH = new Instrument("binance", "ETHUSDT", "ETH", "USDT");
+    private static final Instrument SOL = new Instrument("binance", "SOLUSDT", "SOL", "USDT");
+
+    private final BlockingQueue<BarChunk> chunks = new LinkedBlockingQueue<>();
+    private MarketLoop loop = loop(10, chunks::add);
+    private long handled;
+
+    private static MarketLoop loop(int queueSize, Consumer<BarChunk> done) {
+        return new MarketLoop("binance", queueSize, done, CLOCK);
+    }
+
+    @AfterEach
+    void closeLoop() {
+        loop.close();
+    }
+
+    @Test
+    void aFullQueueIsAGapNotASilentLoss() throws InterruptedException {
+        loop.onCovered(0, Set.of(BTC, ETH), MINUTE);
+        // 9 fit behind the coverage, up to 10.0 s. The other 41 are lost, from 10.5 to 30.5 s.
+        for (int i = 0; i < 50; i++) {
+            trade(0, BTC, 6_000 + i * 500);
+        }
+        assertEquals(41, loop.takeCounts().lost());
+        loop.start();
+        awaitTrades(9);
+        trade(0, BTC, 45_000);
+        awaitTrades(10);
+
+        BarChunk minute = finishMinute(0);
+
+        assertEquals(8, minute.bar(BTC, 0).trades());
+        assertEquals(Bar.NONE, minute.bar(ETH, 0));
+        for (int bar = 1; bar <= 3; bar++) {
+            assertNull(minute.bar(BTC, bar), "bar " + bar);
+            assertNull(minute.bar(ETH, bar), "bar " + bar);
+        }
+        assertEquals(1, minute.bar(BTC, 4).trades());
+        assertEquals(Bar.NONE, minute.bar(ETH, 4));
+        assertEquals(Bar.NONE, minute.bar(BTC, 5));
+    }
+
+    @Test
+    void aLossOnOneConnectionLeavesTheOthersKnown() throws InterruptedException {
+        loop.onCovered(0, Set.of(BTC), MINUTE);
+        loop.onCovered(1, Set.of(SOL), MINUTE);
+        for (int i = 0; i < 9; i++) {
+            trade(0, BTC, 5_000);
+        }
+        loop.start();
+        awaitTrades(8);
+        aliveUntilHandled(1);
+
+        BarChunk minute = finishMinute(0);
+
+        assertNull(minute.bar(BTC, 0));
+        assertEquals(Bar.NONE, minute.bar(SOL, 0));
+        assertEquals(Bar.NONE, minute.bar(BTC, 1));
+    }
+
+    /** No message follows that could carry the loss, and its second was delivered long ago. */
+    @Test
+    void aLossRightBeforeTheCloseCounts() throws InterruptedException {
+        loop.onCovered(0, Set.of(BTC), MINUTE);
+        for (int i = 0; i < 9; i++) {
+            loop.onAlive(0, MINUTE + 50_000);
+        }
+        trade(0, BTC, 5_000);
+        loop.start();
+        loop.close();
+
+        BarChunk minute = chunks.poll(5, TimeUnit.SECONDS);
+        assertNull(minute.bar(BTC, 0));
+        assertEquals(Bar.NONE, minute.bar(BTC, 1));
+    }
+
+    @Test
+    void aLostTradeFromTheFutureBlanksOnlyTheSecondItCameIn() throws InterruptedException {
+        loop.onCovered(0, Set.of(BTC), MINUTE);
+        for (int i = 0; i < 9; i++) {
+            loop.onAlive(0, MINUTE);
+        }
+        loop.onTrade(0, trade(BTC, MINUTE + Duration.ofDays(9_000).toMillis()), MINUTE + 15_000);
+        loop.start();
+
+        BarChunk minute = finishMinute(0);
+
+        assertEquals(Bar.NONE, minute.bar(BTC, 0));
+        assertNull(minute.bar(BTC, 1));
+        assertEquals(Bar.NONE, minute.bar(BTC, 2));
+    }
+
+    @Test
+    void aSkippedSignOfLifeIsNoGap() throws InterruptedException {
+        loop.onCovered(0, Set.of(BTC), MINUTE);
+        for (int i = 0; i < 50; i++) {
+            loop.onAlive(0, MINUTE + i * 1_000);
+        }
+        loop.start();
+
+        BarChunk minute = finishMinute(0);
+
+        for (int bar = 0; bar < 6; bar++) {
+            assertEquals(Bar.NONE, minute.bar(BTC, bar), "bar " + bar);
+        }
+        assertEquals(0, loop.takeCounts().gaps());
+    }
+
+    @Test
+    void coverageAndGapsAreNeverDropped() throws InterruptedException {
+        loop.onCovered(0, Set.of(BTC), MINUTE);
+        for (int i = 0; i < 9; i++) {
+            loop.onAlive(0, MINUTE);
+        }
+        Thread adapter = Thread.ofPlatform().start(() -> {
+            loop.onGap(0, new Gap("binance", Set.of("BTCUSDT"), MINUTE + 25_000, MINUTE + 26_000));
+            loop.onCovered(0, Set.of(ETH), MINUTE + 5_000);
+        });
+        adapter.join(300);
+        assertTrue(adapter.isAlive(), "it did not wait");
+        adapter.interrupt(); // as the adapter does when it closes
+        adapter.join(300);
+        assertTrue(adapter.isAlive(), "an interrupt made it give up");
+
+        loop.start();
+        adapter.join(5_000);
+        assertFalse(adapter.isAlive());
+
+        BarChunk minute = finishMinute(0);
+        assertEquals(Bar.NONE, minute.bar(BTC, 1));
+        assertNull(minute.bar(BTC, 2));
+        assertNull(minute.bar(ETH, 0));
+        assertEquals(Bar.NONE, minute.bar(ETH, 1));
+        assertEquals(1, loop.takeCounts().gaps());
+    }
+
+    @Test
+    void anErrorInOneMessageDoesNotStopTheLoop() throws InterruptedException {
+        loop = loop(1_000, chunk -> {
+            if (chunk.startMs() == MINUTE) {
+                throw new IllegalStateException("made up by the test");
+            }
+            chunks.add(chunk);
+        });
+        loop.start();
+        loop.onCovered(0, Set.of(BTC), MINUTE);
+        loop.onAlive(0, MINUTE + 95_000);
+        trade(0, BTC, 95_000);
+        loop.onAlive(0, MINUTE + 155_000);
+
+        BarChunk second = chunks.poll(5, TimeUnit.SECONDS);
+        assertEquals(MINUTE + 60_000, second.startMs());
+        assertEquals(1, second.bar(BTC, 3).trades());
+    }
+
+    @Test
+    void closingHandlesWhatIsQueued() throws InterruptedException {
+        loop = loop(1_000, chunks::add);
+        loop.onCovered(0, Set.of(BTC), MINUTE);
+        for (int i = 0; i < 100; i++) {
+            trade(0, BTC, i * 100);
+        }
+        loop.onAlive(0, MINUTE + 12_000);
+        loop.start();
+        loop.close();
+        trade(0, BTC, 13_000); // ignored, and does not block
+
+        assertEquals(100, chunks.poll().bar(BTC, 0).trades());
+        assertNull(chunks.poll());
+    }
+
+    @Test
+    void countsSinceTheLastReport() throws InterruptedException {
+        loop = loop(1_000, chunks::add);
+        loop.onCovered(0, Set.of(BTC, ETH), MINUTE);
+        loop.onCovered(1, Set.of(SOL), MINUTE);
+        for (int i = 0; i < 5; i++) {
+            loop.onTrade(0, trade(BTC, MINUTE + 1_000), MINUTE + 1_200);
+        }
+        loop.onTrade(1, trade(SOL, MINUTE + 2_000), MINUTE + 2_700);
+        loop.onAlive(0, MINUTE + 10_000);
+        loop.onTrade(0, trade(BTC, MINUTE + 1_000), MINUTE + 10_000);
+        loop.start();
+        Thread.sleep(600); // more than two rounds of 200 ms
+
+        MarketLoop.Counts counts = loop.takeCounts();
+        assertEquals(3, counts.pairs());
+        assertEquals(7, counts.trades());
+        assertEquals(5, counts.tradesPerSecondPeak());
+        assertEquals(700, counts.delayMs());
+        assertEquals(1, counts.late());
+        assertEquals(10, counts.queueMax());
+
+        MarketLoop.Counts next = loop.takeCounts();
+        assertEquals(3, next.pairs());
+        assertEquals(0, next.trades() + next.tradesPerSecondPeak() + next.late() + next.queueMax());
+    }
+
+    private void trade(int connection, Instrument pair, long offsetMs) {
+        loop.onTrade(connection, trade(pair, MINUTE + offsetMs), MINUTE + offsetMs);
+    }
+
+    private static Trade trade(Instrument pair, long timeMs) {
+        return new Trade("binance", pair.symbol(), 100, 1, Side.BUY, timeMs, 1);
+    }
+
+    private void awaitTrades(long count) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (handled < count) {
+            assertTrue(System.nanoTime() < deadline, "only " + handled + " trades handled");
+            handled += loop.takeCounts().trades();
+            Thread.sleep(5);
+        }
+    }
+
+    private void aliveUntilHandled(int connection) throws InterruptedException {
+        for (int i = 0; i < 5; i++) {
+            loop.onAlive(connection, MINUTE + 95_000);
+            Thread.sleep(20);
+        }
+    }
+
+    /** Moves the connection on until the minute is handed over. */
+    private BarChunk finishMinute(int connection) throws InterruptedException {
+        for (int i = 0; i < 100; i++) {
+            loop.onAlive(connection, MINUTE + 95_000);
+            BarChunk chunk = chunks.poll(50, TimeUnit.MILLISECONDS);
+            if (chunk != null) {
+                assertEquals(MINUTE, chunk.startMs());
+                return chunk;
+            }
+        }
+        throw new AssertionError("the minute was never handed over");
+    }
+}

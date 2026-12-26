@@ -123,7 +123,7 @@ Sources, checked 2026-12-22: [Binance streams](https://github.com/binance/binanc
 
 ### 6.3 One-second bars
 
-Trades are placed in bars by exchange time: open, high, low, close, buy volume, sell volume (USD) and trade count. 
+Trades are placed in bars by exchange time: open, high, low, close, buy volume, sell volume and trade count. Volumes are kept in the quote currency and converted to USD when they are used.
 
 **Closing a bar.** Each connection tracks its feed delay, the typical gap between exchange time and arrival over the past 10 s. A bar closes 500 ms plus that delay after its second ends, so a feed that lags steadily is late but complete, rather than looking like a quiet market. If trades arriving after the close exceed 1% of a pair's volume in that bar, the bar becomes unknown (see below). If the delay passes 10 s, the whole connection is treated as a gap until it recovers.
 
@@ -276,7 +276,7 @@ The page is public from the first release that has real detections (section 12),
 | `scanner_status` | heartbeat, per-exchange state, pair count | latest only |
 | `publisher` | current publisher number (section 11.1) | latest only |
 
-**History is stored in 10-second bars as well as the one-minute bars in `intent.md`**, because one-minute data cannot show what a normal 10 or 30 seconds looks like. A `bar_chunk` row holds one exchange and one period (one minute of 10 s bars, or one hour of 1 min bars) as a compressed block for all pairs, including which pairs had gaps. That is a few thousand rows a day instead of millions. Rough estimate: 100–250 MB a day; measure it in the load test.
+**History is stored in 10-second bars as well as the one-minute bars in `intent.md`**, because one-minute data cannot show what a normal 10 or 30 seconds looks like. A `bar_chunk` row holds one exchange and one period (one minute of 10 s bars, or one hour of 1 min bars) as a compressed block for all pairs, including which pairs had gaps. That is a few thousand rows a day instead of millions. Up to about 500 MB a day if 5,000 trades a second lasted all day (load test, 2026-12); expected to be well below that.
 
 Rows are unique by exchange, resolution and start, and inserting twice is harmless. The database is Fly Managed Postgres in `fra`, on the [Developer plan](https://docs.fly.io/postgres): 256 MB of memory, at most 5 GB of storage and 20 connections, with failover and a daily backup. This shapes the design:
 

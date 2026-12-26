@@ -4,11 +4,17 @@
 # a second scanner as a spare. Port 8081 only answers Fly health checks.
 app = "itwillf-scanner"
 primary_region = "fra" # Binance and Bybit refuse US IPs; stay in Europe.
+# How long a stopping machine may take to hand over and store its last minute. The parts of the app
+# limit themselves to about 10 s together. Fly's default is 5 s.
+kill_timeout = "30s"
 
 [build]
   dockerfile = "scanner.Dockerfile"
 
 [deploy]
+  # Runs on a temporary machine before anything is replaced. If it fails, the deploy stops.
+  release_command = "migrate"
+  release_command_timeout = "10m"
   # The new machine starts and must pass its checks before the old one stops.
   # Publishing handover itself is done in-app with a Postgres advisory lock.
   strategy = "bluegreen"
@@ -22,6 +28,7 @@ primary_region = "fra" # Binance and Bybit refuse US IPs; stay in Europe.
     timeout = "5s"
     grace_period = "60s"
 
+# Chosen by docs/load-tests/2026-12-step-2.md.
 [[vm]]
-  size = "shared-cpu-1x"
-  memory = "1gb"
+  size = "shared-cpu-2x"
+  memory = "2gb"

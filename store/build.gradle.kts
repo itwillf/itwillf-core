@@ -1,4 +1,4 @@
-// PostgreSQL storage for events, shared by the apps. Plain Java, no Spring.
+// PostgreSQL storage for events and price history, shared by the apps. Plain Java, no Spring.
 import org.springframework.boot.gradle.plugin.SpringBootPlugin
 
 plugins {
