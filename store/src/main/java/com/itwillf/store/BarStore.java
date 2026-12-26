@@ -34,14 +34,17 @@ public final class BarStore {
         this.dataSource = dataSource;
     }
 
-    /** Stores the block, merged with what is already stored for its period. */
-    public void put(BarChunk chunk) {
+    /**
+     * Stores the block, merged with what is already stored for its period. Returns the compressed
+     * size of the given block in bytes.
+     */
+    public int put(BarChunk chunk) {
         byte[] body = BarChunkCodec.encode(chunk);
-        EventStore.inTransaction(dataSource, connection -> {
+        return EventStore.inTransaction(dataSource, connection -> {
             // Again only if a cleanup deleted the row between the two statements.
             while (!insert(connection, chunk, body) && !mergeIntoStored(connection, chunk)) {
             }
-            return null;
+            return body.length;
         });
     }
 

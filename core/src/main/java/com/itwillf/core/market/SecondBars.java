@@ -23,7 +23,8 @@ public final class SecondBars {
     /** How long after its end a second stays open, on top of the feed delay. */
     private static final long GRACE_MS = 500;
     private static final long MAX_DELAY_MS = 10_000;
-    private static final long MAX_AHEAD_MS = 10_000;
+    /** A trade dated further ahead of its arrival than this has no believable time. */
+    public static final long MAX_AHEAD_MS = 10_000;
     private static final double MAX_LATE_SHARE = 0.01;
     /** How many delivered seconds can still be corrected. */
     private static final int CORRECTABLE_SECONDS = 600;

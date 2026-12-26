@@ -9,6 +9,9 @@ primary_region = "fra" # Binance and Bybit refuse US IPs; stay in Europe.
   dockerfile = "scanner.Dockerfile"
 
 [deploy]
+  # Runs on a temporary machine before anything is replaced. If it fails, the deploy stops.
+  release_command = "migrate"
+  release_command_timeout = "10m"
   # The new machine starts and must pass its checks before the old one stops.
   # Publishing handover itself is done in-app with a Postgres advisory lock.
   strategy = "bluegreen"
