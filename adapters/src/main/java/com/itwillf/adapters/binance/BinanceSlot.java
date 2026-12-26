@@ -4,6 +4,7 @@ import com.itwillf.core.market.ConnectionState;
 import com.itwillf.core.market.Gap;
 import com.itwillf.core.market.Instrument;
 import com.itwillf.core.market.MarketListener;
+import com.itwillf.core.market.SecondBars;
 import com.itwillf.core.market.Trade;
 import java.io.IOException;
 import java.net.http.HttpClient;
@@ -205,7 +206,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
     @Override
     public void opened(BinanceSocket socket) {
         subscribe(socket);
-        turns.after(rotateAfter, () -> {
+        socket.whenLasted(rotateAfter, () -> {
             if (socket == active && next == null && reopening == null) {
                 LOG.log(System.Logger.Level.INFO, "Connection {0} is due for replacement", number);
                 open();
@@ -315,9 +316,10 @@ final class BinanceSlot implements BinanceSocket.Owner {
             return false;
         }
         if (pair.counting && trade.id() - 1 > pair.lastId) {
+            // A time far ahead is not believable, and would leave the pair unknown until then.
+            long tradeMs = Math.min(trade.timeMs(), receivedMs + SecondBars.MAX_AHEAD_MS);
             Gap gap = new Gap("binance", Set.of(trade.symbol()),
-                    Math.min(pair.lastTradeMs, trade.timeMs()),
-                    Math.max(pair.lastTradeMs, trade.timeMs()));
+                    Math.min(pair.lastTradeMs, tradeMs), Math.max(pair.lastTradeMs, tradeMs));
             tell(() -> listener.onGap(number, gap));
         }
         pair.counting = true;

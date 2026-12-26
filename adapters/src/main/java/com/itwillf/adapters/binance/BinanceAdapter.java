@@ -5,7 +5,6 @@ import static java.util.Objects.requireNonNull;
 import com.itwillf.core.market.ExchangeAdapter;
 import com.itwillf.core.market.Instrument;
 import com.itwillf.core.market.MarketListener;
-import java.io.IOException;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -56,6 +55,7 @@ public final class BinanceAdapter implements ExchangeAdapter {
         // After close() there is nothing left to do, so what comes then is dropped without a word.
         timers = new ScheduledThreadPoolExecutor(1, daemons("binance-timer"),
                 new ThreadPoolExecutor.DiscardPolicy());
+        timers.setRemoveOnCancelPolicy(true);
         workers = new ThreadPoolExecutor(0, Integer.MAX_VALUE, 60, TimeUnit.SECONDS,
                 new SynchronousQueue<>(), daemons("binance"), new ThreadPoolExecutor.DiscardPolicy());
         streams = HttpClient.newBuilder().executor(workers).build();
@@ -101,7 +101,8 @@ public final class BinanceAdapter implements ExchangeAdapter {
             }
         } catch (InterruptedException e) {
             return; // Closed.
-        } catch (IOException | RuntimeException e) {
+        } catch (Throwable e) {
+            // Errors too, or the pair list would never be read again.
             if (isClosed()) {
                 return;
             }
@@ -138,6 +139,11 @@ public final class BinanceAdapter implements ExchangeAdapter {
                 slots.get(i).watch(pairs.get(i));
             }
         }
+    }
+
+    /** How many timers have not gone off yet. For tests. */
+    int waitingTimers() {
+        return timers.getQueue().size();
     }
 
     private synchronized boolean isClosed() {

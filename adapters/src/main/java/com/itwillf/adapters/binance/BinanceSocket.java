@@ -1,5 +1,6 @@
 package com.itwillf.adapters.binance;
 
+import com.itwillf.core.market.SecondBars;
 import com.itwillf.core.market.Trade;
 import java.io.IOException;
 import java.net.URI;
@@ -27,8 +28,10 @@ import java.util.concurrent.CompletionStage;
 final class BinanceSocket implements WebSocket.Listener {
 
     /**
-     * The longest pause in reading once nothing is left to read. Waiting for a message costs many
-     * times more CPU than handling it, so messages are left to collect for a while.
+     * The longest pause in reading once we have caught up. Waiting for a message costs many times
+     * more CPU than handling it, so messages are left to collect for a while. What the JDK has read
+     * ahead is still unread when a pause starts, and waits for all of it and for the messages
+     * before it. So a trade is typically read 100 to 200 ms after it arrived, sometimes later.
      */
     private static final Duration MAX_PAUSE = Duration.ofMillis(100);
     /**
@@ -39,7 +42,7 @@ final class BinanceSocket implements WebSocket.Listener {
     /** A message that took longer than this to come was not there yet when it was asked for. */
     private static final long NOTICEABLE_NANOS = 20_000;
     /**
-     * Where {@link #emptiness} means that nothing is left to read. The JDK hands over a long backlog
+     * Where {@link #emptiness} means that we have caught up. The JDK hands over a long backlog
      * in pieces of 16 KB, about 70 trades, and there is a wait before each piece. So one wait does
      * not count, but two do that are up to four messages apart.
      */
@@ -53,7 +56,10 @@ final class BinanceSocket implements WebSocket.Listener {
         /** A subscription to these symbols, all sent in one message, was accepted or refused. */
         void answered(BinanceSocket socket, List<String> symbols, boolean accepted);
 
-        /** A trade of a pair whose subscription was accepted. */
+        /**
+         * A trade of a pair whose subscription was accepted. {@code receivedMs}, here and below, is
+         * when the message was read, which can be a few hundred ms after it arrived.
+         */
         void traded(BinanceSocket socket, Subscription subscription, Trade trade, long receivedMs);
 
         /** Any other message, pings included. */
@@ -73,7 +79,7 @@ final class BinanceSocket implements WebSocket.Listener {
         private boolean accepted;
         private long acceptedMs;
         private long acceptedNanos;
-        /** Time of the last trade that came before the answer. */
+        /** Time of the last trade that came before the answer, but never far ahead of our clock. */
         private long ignoredTradeMs = -1;
 
         private Subscription(String symbol) {
@@ -120,7 +126,10 @@ final class BinanceSocket implements WebSocket.Listener {
     private boolean sending;
     private long lastRequestId;
     private long lastPingToken;
-    private long openedNanos;
+    /** Null until it is open. */
+    private Long openedNanos;
+    /** Null until {@link #whenLasted} is called. */
+    private Turns.Timer lasting;
     private long heardMs;
 
     /** The start of a message that is not complete. Only used by onText. */
@@ -236,10 +245,18 @@ final class BinanceSocket implements WebSocket.Listener {
     }
 
     boolean lasted(Duration time) {
-        return webSocket != null && System.nanoTime() - openedNanos >= time.toNanos();
+        return openedNanos != null && System.nanoTime() - openedNanos >= time.toNanos();
     }
 
-    /** When the last message arrived, in epoch milliseconds. */
+    /** Runs the task after this time, unless the socket is discarded before. Call it once. */
+    void whenLasted(Duration time, Runnable task) {
+        lasting = turns.after(time, task);
+    }
+
+    /**
+     * When the last message was read, in epoch milliseconds. It can have arrived a few hundred ms
+     * before.
+     */
     long heardMs() {
         return heardMs;
     }
@@ -250,11 +267,17 @@ final class BinanceSocket implements WebSocket.Listener {
         subscriptions.clear();
         outbox.clear();
         unanswered.clear();
+        if (lasting != null) {
+            lasting.cancel();
+        }
         if (webSocket != null) {
             webSocket.abort();
         } else if (opening != null) {
             opening.cancel(true);
         }
+        // Whoever still refers to this socket must not keep the connection's buffers in memory.
+        webSocket = null;
+        opening = null;
     }
 
     private void fail(String why) {
@@ -332,7 +355,7 @@ final class BinanceSocket implements WebSocket.Listener {
             owner.opened(this);
         });
         if (webSocket == null) {
-            opened.abort(); // It was given up while it opened.
+            opened.abort(); // It was given up, most likely while it opened.
         }
     }
 
@@ -450,7 +473,11 @@ final class BinanceSocket implements WebSocket.Listener {
         }
     }
 
-    /** Reads on while there is something to read, and then pauses. */
+    /**
+     * Reads on until we have caught up, and then pauses. The pause ends without a turn: while it
+     * waited for one, it would look as if no message came. Not on the timer's thread, because the
+     * JDK may hand over the next message in the thread that asks for it.
+     */
     private void askForNext(WebSocket from) {
         askedNanos = System.nanoTime();
         workNanos = askedNanos - arrivedNanos;
@@ -462,7 +489,7 @@ final class BinanceSocket implements WebSocket.Listener {
         paused = true;
         pausedAtNanos = askedNanos;
         messages = 0;
-        turns.after(Duration.ofNanos(pause), () -> from.request(1));
+        turns.afterWithoutTurn(Duration.ofNanos(pause), () -> from.request(1));
     }
 
     private void read(BinanceMessage message, long receivedMs, long receivedNanos) {
@@ -473,7 +500,9 @@ final class BinanceSocket implements WebSocket.Listener {
                 return;
             }
             if (subscription != null) {
-                subscription.ignoredTradeMs = Math.max(subscription.ignoredTradeMs, trade.timeMs());
+                // A time far ahead is not believable, and would put off the coverage until then.
+                subscription.ignoredTradeMs = Math.max(subscription.ignoredTradeMs,
+                        Math.min(trade.timeMs(), receivedMs + SecondBars.MAX_AHEAD_MS));
             }
         } else if (message instanceof BinanceMessage.Reply(long id, boolean ok)) {
             answered(id, ok, receivedMs, receivedNanos);

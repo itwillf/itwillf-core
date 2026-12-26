@@ -2,7 +2,11 @@ package com.itwillf.core.market;
 
 import java.util.Set;
 
-/** Receives market events. Calls for one connection come in order, from one thread at a time. */
+/**
+ * Receives market events. Calls for one connection come in order, from one thread at a time.
+ *
+ * <p>{@code receivedMs} is when a message was read. It can have arrived a few hundred ms before.
+ */
 public interface MarketListener {
 
     /** Every trade from {@code fromMs} on is delivered for these pairs. */

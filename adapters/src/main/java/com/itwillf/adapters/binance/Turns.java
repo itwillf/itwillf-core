@@ -2,6 +2,7 @@ package com.itwillf.adapters.binance;
 
 import java.time.Duration;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
@@ -44,8 +45,13 @@ final class Turns {
     /** Runs the task in another thread after a delay. Call {@code cancel} in a turn. */
     Timer after(Duration delay, Runnable task) {
         Timer timer = new Timer(task);
-        timers.schedule(() -> later(timer), delay.toNanos(), TimeUnit.NANOSECONDS);
+        timer.scheduled = timers.schedule(() -> later(timer), delay.toNanos(), TimeUnit.NANOSECONDS);
         return timer;
+    }
+
+    /** Runs the task in another thread after a delay, whoever has the turn then. */
+    void afterWithoutTurn(Duration delay, Runnable task) {
+        timers.schedule(() -> workers.execute(task), delay.toNanos(), TimeUnit.NANOSECONDS);
     }
 
     /** Starts no further turn, and lets the present one see that it is over. */
@@ -73,6 +79,7 @@ final class Turns {
 
     static final class Timer implements Runnable {
         private final Runnable task;
+        private Future<?> scheduled;
         private boolean cancelled;
 
         private Timer(Runnable task) {
@@ -82,6 +89,7 @@ final class Turns {
         /** After this the task does not run, even if its time has come and it waits for its turn. */
         void cancel() {
             cancelled = true;
+            scheduled.cancel(false); // So that what the task refers to can be freed.
         }
 
         @Override

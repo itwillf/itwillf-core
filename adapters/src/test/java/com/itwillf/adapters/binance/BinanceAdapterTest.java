@@ -155,6 +155,22 @@ class BinanceAdapterTest {
     }
 
     @Test
+    void aSteadyFeedIsReadSoonAfterItArrives() {
+        watch(A);
+        for (int id = 1; id <= 1_000; id++) {
+            trade(A, id);
+            sleep(2);
+        }
+        listener.awaitTrade(A, 1_000);
+
+        // It is 100 to 200 ms on a good machine. The limit leaves room for a slow one.
+        long[] delays = listener.calls(Traded.class).stream()
+                .mapToLong(traded -> traded.receivedMs() - traded.trade().timeMs()).sorted().toArray();
+        long median = delays[delays.length / 2];
+        assertTrue(median < 500, "median delay " + median + " ms");
+    }
+
+    @Test
     void aJumpAcrossAReconnectIsNotASecondGap() {
         watch(A);
         trade(A, 5);
@@ -235,6 +251,35 @@ class BinanceAdapterTest {
 
         assertTrue(listener.calls(Covered.class).getLast().fromMs() <= now);
         assertEquals(List.of(1L, 2L), listener.ids(A));
+    }
+
+    @Test
+    void aTradeFromTheFutureBeforeTheAnswerDoesNotDelayCoverage() {
+        binance.answerRequests(false);
+        list(A);
+        start(listener);
+        FakeBinance.await("request", () -> binance.connections() == 1 && !binance.messagesOn(0).isEmpty());
+        sleep(50);
+        tradeFromTheFuture(A, 1);
+        binance.answerRequests(true);
+        listener.awaitCovered(A, 1);
+
+        long ahead = listener.calls(Covered.class).getFirst().fromMs() - System.currentTimeMillis();
+        // Coverage starts a millisecond after the trade.
+        assertTrue(ahead <= 10_001, "covered from " + ahead + " ms ahead");
+    }
+
+    @Test
+    void aGapFoundByATradeFromTheFutureEndsSoon() {
+        watch(A);
+        trade(A, 1);
+        tradeFromTheFuture(A, 3);
+        listener.awaitTrade(A, 3);
+
+        assertEquals(1, gaps().size());
+        assertEquals(timeOf(A, 1), gaps().getFirst().fromMs());
+        long ahead = gaps().getFirst().toMs() - System.currentTimeMillis();
+        assertTrue(ahead <= 10_000, "the gap ends " + ahead + " ms ahead");
     }
 
     /** Always the same time, in the year 2100. */
@@ -454,6 +499,21 @@ class BinanceAdapterTest {
         listener.awaitTrade(A, 2);
 
         assertEquals(List.of(1L, 2L), listener.ids(A));
+        assertNothingLost();
+    }
+
+    @Test
+    void aReplacedSocketLeavesNoTimerBehind() {
+        silence = Duration.ofMillis(500);
+        watch(A);
+        for (int replaced = 0; replaced < 6; replaced++) {
+            int old = replaced;
+            binance.announceShutdown(old);
+            FakeBinance.await("replacement", () -> binance.connections() == old + 2 && binance.isClosed(old));
+        }
+
+        // Pair list, silence, the end of the present socket's time, and a pause in reading or sending.
+        FakeBinance.await("end of the old timers", () -> adapter.waitingTimers() <= 5);
         assertNothingLost();
     }
 
@@ -764,6 +824,44 @@ class BinanceAdapterTest {
         blocking.awaitTrade(A, 2);
         sleep(300);
 
+        assertEquals(List.of(), blocking.calls(Gapped.class));
+        assertEquals(1, binance.connections());
+    }
+
+    @Test
+    void aListenerThatBlocksBetweenTwoMessagesIsNotSilence() {
+        silence = Duration.ofMillis(500);
+        AtomicBoolean blocked = new AtomicBoolean();
+        RecordingListener blocking = new RecordingListener() {
+            @Override
+            public void onDropped(int connection, Set<String> symbols) {
+                blocked.set(true);
+                sleep(1_500);
+                super.onDropped(connection, symbols);
+            }
+        };
+        list(A, B);
+        start(blocking);
+        blocking.awaitCovered(A, 1);
+        blocking.awaitCovered(B, 1);
+
+        // With a message every few ms, most of the time is spent in pauses between reading.
+        long id = 0;
+        for (; id < 50; id++) {
+            trade(A, id + 1);
+            sleep(5);
+        }
+        list(A);
+        while (blocking.calls(Dropped.class).isEmpty()) {
+            trade(A, ++id);
+            sleep(5);
+            assertTrue(id < 4_000, "nothing was dropped");
+        }
+        trade(A, ++id);
+        blocking.awaitTrade(A, id);
+        sleep(300);
+
+        assertTrue(blocked.get());
         assertEquals(List.of(), blocking.calls(Gapped.class));
         assertEquals(1, binance.connections());
     }
