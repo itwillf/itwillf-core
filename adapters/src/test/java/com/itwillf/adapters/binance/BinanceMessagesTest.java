@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.itwillf.core.market.Side;
 import com.itwillf.core.market.Trade;
 import java.io.IOException;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class BinanceMessagesTest {
@@ -86,5 +87,18 @@ class BinanceMessagesTest {
             String text = TRADE.substring(0, end);
             assertThrows(IOException.class, () -> parse(text), text);
         }
+    }
+
+    @Test
+    void anErrorWithoutAnIdIsARefusal() throws Exception {
+        assertEquals(new BinanceMessage.Reply(BinanceMessage.Reply.NO_ID, false),
+                parse("{\"error\":{\"code\":3,\"msg\":\"Invalid JSON\"},\"id\":null}"));
+    }
+
+    @Test
+    void writesRequestsForAnySymbol() {
+        assertEquals("{\"method\":\"SUBSCRIBE\",\"params\":[\"btcusdt@aggTrade\",\"币安人生usdt@aggTrade\","
+                + "\"a\\\"\\\\b@aggTrade\"],\"id\":7}",
+                BinanceMessages.request(7, "SUBSCRIBE", List.of("BTCUSDT", "币安人生USDT", "A\"\\B")));
     }
 }

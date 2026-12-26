@@ -19,7 +19,7 @@ import tools.jackson.core.ObjectReadContext;
 import tools.jackson.core.json.JsonFactory;
 
 /** The Binance REST API. */
-final class BinanceRest {
+final class BinanceRest implements AutoCloseable {
 
     private static final System.Logger LOG = System.getLogger(BinanceRest.class.getName());
     private static final JsonFactory JSON = new JsonFactory();
@@ -68,6 +68,12 @@ final class BinanceRest {
                 deadline.cancel(false);
             }
         }
+    }
+
+    /** Breaks off a request that is still running. */
+    @Override
+    public void close() {
+        client.shutdownNow();
     }
 
     private static void close(InputStream body) {

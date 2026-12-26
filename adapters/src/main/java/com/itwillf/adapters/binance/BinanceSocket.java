@@ -1,0 +1,412 @@
+package com.itwillf.adapters.binance;
+
+import com.itwillf.core.market.Trade;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
+import java.nio.ByteBuffer;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+
+/**
+ * One WebSocket and its subscriptions. Fails when it closes, stays silent, or leaves a request
+ * without an answer, and is then of no more use. Every method except the callbacks of
+ * {@link WebSocket.Listener} is called in a turn, and the owner is called in one.
+ */
+final class BinanceSocket implements WebSocket.Listener {
+
+    /** What the socket tells its owner. Nothing after {@link #discard}. */
+    interface Owner {
+        void opened(BinanceSocket socket);
+
+        /** A subscription to these symbols, all sent in one message, was accepted or refused. */
+        void answered(BinanceSocket socket, List<String> symbols, boolean accepted);
+
+        /** A trade of a pair whose subscription was accepted. */
+        void traded(BinanceSocket socket, Subscription subscription, Trade trade, long receivedMs);
+
+        /** Any other message, pings included. */
+        void alive(BinanceSocket socket, long receivedMs);
+
+        void unreadable(BinanceSocket socket, String text, IOException why);
+
+        /** Binance is about to close this connection. */
+        void leaving(BinanceSocket socket);
+
+        /** The socket has discarded itself. */
+        void failed(BinanceSocket socket, String why);
+    }
+
+    static final class Subscription {
+        final String symbol;
+        private boolean accepted;
+        private long acceptedMs;
+        private long acceptedNanos;
+        /** Time of the last trade that came before the answer. */
+        private long ignoredTradeMs = -1;
+
+        private Subscription(String symbol) {
+            this.symbol = symbol;
+        }
+
+        /** From this time on, every trade is passed on. */
+        long completeFromMs() {
+            return Math.max(acceptedMs, ignoredTradeMs + 1);
+        }
+
+        /** When the subscription was accepted, on the clock of {@link System#nanoTime}. */
+        long acceptedNanos() {
+            return acceptedNanos;
+        }
+    }
+
+    /** A message to send. {@code symbols} is empty for a ping. */
+    private record Request(long id, boolean subscribe, List<Subscription> of, List<String> symbols) {}
+
+    private record Sent(Request request, long at) {}
+
+    private final Owner owner;
+    private final Turns turns;
+    private final Duration silence;
+    private final Duration messageInterval;
+
+    private final Map<String, Subscription> subscriptions = new HashMap<>();
+    private final Deque<Request> outbox = new ArrayDeque<>();
+    /** Requests without an answer, oldest first. */
+    private final Map<Long, Sent> unanswered = new LinkedHashMap<>();
+    private CompletableFuture<WebSocket> opening;
+    private WebSocket webSocket;
+    private boolean discarded;
+    private boolean leaving;
+    /** Whether a message is being sent, or was sent less than the message interval ago. */
+    private boolean sending;
+    private long lastRequestId;
+    private long openedNanos;
+    private long heardMs;
+    private long heardNanos;
+
+    /** The start of a message that is not complete. Only used by onText. */
+    private final StringBuilder parts = new StringBuilder();
+
+    // The time spent on messages, or waiting for a turn, does not count as silence: a message may
+    // be there already, unread.
+    private volatile boolean busy;
+    private volatile long busySinceNanos;
+    private long busyNanos;
+    private long quietSince;
+
+    BinanceSocket(Owner owner, Turns turns, BinanceSettings settings) {
+        this.owner = owner;
+        this.turns = turns;
+        this.silence = settings.silence();
+        this.messageInterval = settings.messageInterval();
+    }
+
+    void open(HttpClient client, URI stream) {
+        quietSince = clock();
+        try {
+            opening = client.newWebSocketBuilder().connectTimeout(silence)
+                    .buildAsync(stream.resolve("/stream"), this);
+        } catch (RuntimeException e) {
+            opening = CompletableFuture.failedFuture(e);
+        }
+        failOnError(opening, "could not connect");
+        turns.after(silence, this::checkSilence);
+    }
+
+    /** Sends one message. The symbols must be new to this socket, or have been refused by it. */
+    void subscribe(List<String> symbols) {
+        List<Subscription> of = new ArrayList<>(symbols.size());
+        for (String symbol : symbols) {
+            Subscription subscription = new Subscription(symbol);
+            subscriptions.put(symbol, subscription);
+            of.add(subscription);
+        }
+        enqueue(new Request(++lastRequestId, true, of, List.copyOf(symbols)));
+    }
+
+    /** Sends one message. After this, no trade of these symbols is passed on. */
+    void unsubscribe(List<String> symbols) {
+        List<String> held = new ArrayList<>(symbols);
+        held.removeIf(symbol -> subscriptions.remove(symbol) == null);
+        if (!held.isEmpty()) {
+            enqueue(new Request(++lastRequestId, false, List.of(), held));
+        }
+    }
+
+    /** Asks for a sign of life, which then arrives after everything that is on its way now. */
+    void ping() {
+        enqueue(new Request(0, false, List.of(), List.of()));
+    }
+
+    /** Whether a subscription was sent, or will be, and was not refused. */
+    boolean hasSubscription(String symbol) {
+        return subscriptions.containsKey(symbol);
+    }
+
+    /** Null if there is none that was accepted. */
+    Subscription accepted(String symbol) {
+        Subscription subscription = subscriptions.get(symbol);
+        return subscription != null && subscription.accepted ? subscription : null;
+    }
+
+    /** Whether it is open and every request has been answered. */
+    boolean isSettled() {
+        return webSocket != null && unanswered.isEmpty()
+                && outbox.stream().allMatch(request -> request.symbols.isEmpty());
+    }
+
+    boolean isOpen() {
+        return webSocket != null && !discarded;
+    }
+
+    boolean isLeaving() {
+        return leaving;
+    }
+
+    boolean lasted(Duration time) {
+        return webSocket != null && System.nanoTime() - openedNanos >= time.toNanos();
+    }
+
+    /** When the last message arrived, in epoch milliseconds. */
+    long heardMs() {
+        return heardMs;
+    }
+
+    /** When the last message arrived, on the clock of {@link System#nanoTime}. */
+    long heardNanos() {
+        return heardNanos;
+    }
+
+    /** Closes the socket. The owner hears nothing more of it. */
+    void discard() {
+        discarded = true;
+        subscriptions.clear();
+        outbox.clear();
+        unanswered.clear();
+        if (webSocket != null) {
+            webSocket.abort();
+        } else if (opening != null) {
+            opening.cancel(true);
+        }
+    }
+
+    private void fail(String why) {
+        if (!discarded) {
+            discard();
+            owner.failed(this, why);
+        }
+    }
+
+    private void failOnError(CompletableFuture<WebSocket> step, String what) {
+        step.whenComplete((ws, error) -> {
+            if (error != null) {
+                turns.later(() -> fail(what + ": " + error));
+            }
+        });
+    }
+
+    private void enqueue(Request request) {
+        outbox.add(request);
+        send();
+    }
+
+    /** One message at a time, because the JDK allows no more, and with a pause after each. */
+    private void send() {
+        if (sending || discarded || webSocket == null || outbox.isEmpty()) {
+            return;
+        }
+        sending = true;
+        Request request = outbox.poll();
+        CompletableFuture<WebSocket> sent;
+        if (request.symbols.isEmpty()) {
+            sent = webSocket.sendPing(ByteBuffer.allocate(0));
+        } else {
+            unanswered.put(request.id, new Sent(request, clock()));
+            sent = webSocket.sendText(BinanceMessages.request(request.id,
+                    request.subscribe ? "SUBSCRIBE" : "UNSUBSCRIBE", request.symbols), true);
+        }
+        failOnError(sent, "could not send");
+        sent.thenRun(() -> turns.later(() -> turns.after(messageInterval, () -> {
+            sending = false;
+            send();
+        })));
+    }
+
+    /** Time in nanoseconds that stands still while a message is handled. */
+    private long clock() {
+        return (busy ? busySinceNanos : System.nanoTime()) - busyNanos;
+    }
+
+    private void checkSilence() {
+        if (discarded) {
+            return;
+        }
+        long now = clock();
+        long quiet = now - quietSince;
+        long waiting = unanswered.isEmpty() ? 0 : now - unanswered.values().iterator().next().at;
+        long left = silence.toNanos() - Math.max(quiet, waiting);
+        if (left > 0) {
+            turns.after(Duration.ofNanos(left).plusMillis(1), this::checkSilence);
+        } else if (webSocket == null) {
+            fail("no connection in " + silence.toMillis() + " ms");
+        } else {
+            fail((quiet >= waiting ? "silent" : "a request was not answered") + " for "
+                    + silence.toMillis() + " ms");
+        }
+    }
+
+    @Override
+    public void onOpen(WebSocket opened) {
+        handle(opened, () -> {
+            webSocket = opened;
+            openedNanos = System.nanoTime();
+            quietSince = clock();
+            owner.opened(this);
+        });
+        if (webSocket == null) {
+            opened.abort(); // It was given up while it opened.
+        }
+    }
+
+    @Override
+    public CompletionStage<?> onText(WebSocket from, CharSequence data, boolean last) {
+        if (!last) {
+            parts.append(data);
+            from.request(1);
+            return null;
+        }
+        String text = data.toString();
+        if (!parts.isEmpty()) {
+            text = parts.append(text).toString();
+            parts.setLength(0);
+        }
+        BinanceMessage message = null;
+        IOException unreadable = null;
+        try {
+            message = BinanceMessages.parse(text);
+        } catch (IOException e) {
+            unreadable = e;
+        }
+        received(from, message, text, unreadable);
+        return null;
+    }
+
+    @Override
+    public CompletionStage<?> onBinary(WebSocket from, ByteBuffer data, boolean last) {
+        received(from, new BinanceMessage.Other(), null, null);
+        return null;
+    }
+
+    /** The JDK has answered it already. */
+    @Override
+    public CompletionStage<?> onPing(WebSocket from, ByteBuffer data) {
+        received(from, new BinanceMessage.Other(), null, null);
+        return null;
+    }
+
+    @Override
+    public CompletionStage<?> onPong(WebSocket from, ByteBuffer data) {
+        received(from, new BinanceMessage.Other(), null, null);
+        return null;
+    }
+
+    @Override
+    public CompletionStage<?> onClose(WebSocket from, int status, String reason) {
+        turns.take(() -> fail("closed by Binance, status " + status));
+        return null;
+    }
+
+    @Override
+    public void onError(WebSocket from, Throwable error) {
+        turns.take(() -> fail("broken: " + error));
+    }
+
+    private void received(WebSocket from, BinanceMessage message, String text, IOException unreadable) {
+        long receivedMs = System.currentTimeMillis();
+        long receivedNanos = System.nanoTime();
+        handle(from, () -> {
+            heardMs = receivedMs;
+            heardNanos = receivedNanos;
+            quietSince = clock();
+            if (unreadable != null) {
+                owner.unreadable(this, text, unreadable);
+            } else {
+                read(message, receivedMs, receivedNanos);
+            }
+        });
+    }
+
+    /** Takes a turn, unless the socket was discarded, and then asks for the next message. */
+    private void handle(WebSocket from, Runnable task) {
+        busySinceNanos = System.nanoTime();
+        busy = true;
+        turns.take(() -> {
+            try {
+                if (!discarded) {
+                    task.run();
+                }
+            } finally {
+                busyNanos += System.nanoTime() - busySinceNanos;
+                busy = false;
+            }
+        });
+        from.request(1);
+    }
+
+    private void read(BinanceMessage message, long receivedMs, long receivedNanos) {
+        if (message instanceof BinanceMessage.AggTrade(Trade trade)) {
+            Subscription subscription = subscriptions.get(trade.symbol());
+            if (subscription != null && subscription.accepted) {
+                owner.traded(this, subscription, trade, receivedMs);
+                return;
+            }
+            if (subscription != null) {
+                subscription.ignoredTradeMs = Math.max(subscription.ignoredTradeMs, trade.timeMs());
+            }
+        } else if (message instanceof BinanceMessage.Reply(long id, boolean ok)) {
+            answered(id, ok, receivedMs, receivedNanos);
+        } else if (message instanceof BinanceMessage.ServerShutdown && !leaving) {
+            leaving = true;
+            owner.leaving(this);
+        }
+        if (!discarded) {
+            owner.alive(this, receivedMs);
+        }
+    }
+
+    private void answered(long id, boolean ok, long receivedMs, long receivedNanos) {
+        if (id == BinanceMessage.Reply.NO_ID && !unanswered.isEmpty()) {
+            // Requests are answered in order, so this is about the oldest.
+            id = unanswered.keySet().iterator().next();
+        }
+        Sent sent = unanswered.remove(id);
+        if (sent == null) {
+            return;
+        }
+        List<String> symbols = new ArrayList<>();
+        for (Subscription subscription : sent.request.of) {
+            // The pair may have been unsubscribed since.
+            if (subscriptions.get(subscription.symbol) == subscription) {
+                symbols.add(subscription.symbol);
+                if (ok) {
+                    subscription.accepted = true;
+                    subscription.acceptedMs = receivedMs;
+                    subscription.acceptedNanos = receivedNanos;
+                } else {
+                    subscriptions.remove(subscription.symbol);
+                }
+            }
+        }
+        owner.answered(this, symbols, ok);
+    }
+}

@@ -3,12 +3,17 @@ package com.itwillf.adapters.binance;
 import com.itwillf.core.market.Side;
 import com.itwillf.core.market.Trade;
 import java.io.IOException;
+import java.io.StringWriter;
+import java.util.List;
+import java.util.Locale;
+import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.ObjectReadContext;
+import tools.jackson.core.ObjectWriteContext;
 import tools.jackson.core.json.JsonFactory;
 
-/** Reads stream messages in one pass, because thousands arrive every second. */
+/** Reads stream messages in one pass, because thousands arrive every second. Writes requests. */
 final class BinanceMessages {
 
     private static final JsonFactory JSON = new JsonFactory();
@@ -45,6 +50,23 @@ final class BinanceMessages {
             // Jackson 3 and the Trade constructor both report bad input with unchecked exceptions.
             throw new IOException("Unreadable Binance message", e);
         }
+    }
+
+    /** A request to start or stop the trade streams of these pairs. */
+    static String request(long id, String method, List<String> symbols) {
+        StringWriter text = new StringWriter();
+        try (JsonGenerator json = JSON.createGenerator(ObjectWriteContext.empty(), text)) {
+            json.writeStartObject();
+            json.writeStringProperty("method", method);
+            json.writeArrayPropertyStart("params");
+            for (String symbol : symbols) {
+                json.writeString(symbol.toLowerCase(Locale.ROOT) + "@aggTrade");
+            }
+            json.writeEndArray();
+            json.writeNumberProperty("id", id);
+            json.writeEndObject();
+        }
+        return text.toString();
     }
 
     /** Reads the rest of an object. The envelope of a combined stream keeps the event under "data". */
@@ -84,6 +106,9 @@ final class BinanceMessages {
         }
         if (fields.event == null && fields.requestId != null && (fields.result || fields.error)) {
             return new BinanceMessage.Reply(fields.requestId, !fields.error);
+        }
+        if (fields.event == null && fields.error) {
+            return new BinanceMessage.Reply(BinanceMessage.Reply.NO_ID, false);
         }
         return new BinanceMessage.Other();
     }

@@ -8,7 +8,10 @@ sealed interface BinanceMessage {
     record AggTrade(Trade trade) implements BinanceMessage {}
 
     /** The answer to a request we sent, such as a subscription. */
-    record Reply(long id, boolean ok) implements BinanceMessage {}
+    record Reply(long id, boolean ok) implements BinanceMessage {
+        /** The id of an error that does not say which request it is about. */
+        static final long NO_ID = -1;
+    }
 
     record ServerShutdown() implements BinanceMessage {}
 
