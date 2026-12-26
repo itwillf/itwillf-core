@@ -384,10 +384,10 @@ alter table bar_chunk alter column body set storage external;
 
 ```java
 public record BinanceSettings(URI rest, URI stream, int pairsPerConnection, Duration refresh,
-    Duration rotateAfter, Duration overlap, Duration silence, Duration backoffMin,
-    Duration backoffMax, Duration messageInterval) {
+    Duration rotateAfter, Duration overlap, Duration silence, Duration quiet, Duration answer,
+    Duration backoffMin, Duration backoffMax, Duration messageInterval) {
   public static BinanceSettings defaults(URI rest, URI stream);
-  // 400 pairs, 60 s, 23 h, 5 s, 45 s, 1 s, 60 s, 300 ms
+  // 400 pairs, 60 s, 23 h, 5 s, 45 s, 5 s, 10 s, 1 s, 60 s, 300 ms
 }
 final class BinanceRest {
   List<Instrument> instruments() throws IOException, InterruptedException;
@@ -478,7 +478,7 @@ public abstract class ExchangeAdapterContract { protected abstract FakeExchange 
 
 1. Connect to `/stream`, then send `SUBSCRIBE` with up to 100 streams a message, one message per 300 ms. That leaves room for pongs within 5 messages a second. `java.net.http.WebSocket` answers pings by itself.
 2. A pair is covered from the moment its batch is acknowledged. A refused batch is logged and tried again at the next pair list refresh.
-3. When the socket fails, or nothing arrives for 45 s (Binance pings every 20 s): report `Gap(all pairs, time of the last message, OPEN)` and `up = false` at once. Reconnect after 1 s, doubling to 60 s, each with ±50% jitter. The delay resets only after a connection has lasted 60 s.
+3. When the socket fails, or nothing arrives for 45 s (Binance pings every 20 s): report `Gap(all pairs, time of the last message, OPEN)` and `up = false` at once. Reconnect after 1 s, doubling to 60 s, each with ±50% jitter. The delay resets only after a connection has lasted 60 s. Because the JDK can lose the end of a connection that breaks off, an open socket on which nothing has come for 5 s is sent a ping, and counts as failed if nothing comes in the 10 s after it.
 4. After 23 h (minus up to 30 min, different per slot), or on `serverShutdown`: open a second socket and subscribe it, while the first still delivers. **Hold back** the second socket's trades. 5 s after its last acknowledgement, close the first socket and replay the held trades, then deliver directly. Replay skips ids already seen. If the first socket dies early, switch as soon as the second is subscribed. Delivering from both at once would report false gaps, because either socket can be ahead of the other.
 5. Per pair, an id not above the last one is a duplicate and is dropped. A jump of more than 1 is a `Gap` for that pair, from the last trade's time to this one's. After an open gap the first id starts a new count.
 

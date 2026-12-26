@@ -22,7 +22,9 @@ import java.util.concurrent.CompletionStage;
 
 /**
  * One WebSocket and its subscriptions. Fails when it closes, stays silent, or leaves a request
- * without an answer, and is then of no more use. Every method except the callbacks of
+ * without an answer, and is then of no more use. It does not rely on being told of the end: if a
+ * connection breaks off during a pause in reading, the JDK loses that event. So it sends a ping
+ * when nothing has come for a while, and fails if nothing follows. Every method except the callbacks of
  * {@link WebSocket.Listener} is called in a turn, and the owner is called in one.
  */
 final class BinanceSocket implements WebSocket.Listener {
@@ -108,6 +110,8 @@ final class BinanceSocket implements WebSocket.Listener {
     private final Owner owner;
     private final Turns turns;
     private final Duration silence;
+    private final Duration quiet;
+    private final Duration answer;
     private final Duration messageInterval;
 
     private final Map<String, Subscription> subscriptions = new HashMap<>();
@@ -141,6 +145,10 @@ final class BinanceSocket implements WebSocket.Listener {
     private volatile long busySinceNanos;
     private long busyNanos;
     private long quietSince;
+    /** The token of the ping sent because nothing came, or 0 if something has come since. */
+    private long probe;
+    /** When that ping was sent. Null while it waits in the outbox. */
+    private Long probeSentAt;
 
     // Only used by the callbacks, which come one at a time.
     /** Messages since the last pause began, and when that was. */
@@ -158,6 +166,8 @@ final class BinanceSocket implements WebSocket.Listener {
         this.owner = owner;
         this.turns = turns;
         this.silence = settings.silence();
+        this.quiet = settings.quiet();
+        this.answer = settings.answer();
         this.messageInterval = settings.messageInterval();
     }
 
@@ -309,6 +319,9 @@ final class BinanceSocket implements WebSocket.Listener {
         Request request = outbox.poll();
         CompletableFuture<WebSocket> sent;
         if (request.symbols.isEmpty()) {
+            if (request.id == probe) {
+                probeSentAt = clock();
+            }
             sent = webSocket.sendPing(ByteBuffer.allocate(Long.BYTES).putLong(request.id).flip());
         } else {
             unanswered.put(request.id, new Sent(request, clock()));
@@ -345,6 +358,33 @@ final class BinanceSocket implements WebSocket.Listener {
         }
     }
 
+    /** Pings a connection on which nothing comes, and gives it up if nothing comes after that. */
+    private void checkQuiet() {
+        if (discarded) {
+            return;
+        }
+        long now = clock();
+        long left;
+        if (probe == 0) {
+            left = quiet.toNanos() - (now - quietSince);
+            if (left <= 0) {
+                probe = lastPingToken + 1; // First, because the ping may be sent at once.
+                ping();
+                left = answer.toNanos();
+            }
+        } else {
+            // Counted from when it was sent, because it may have had to wait for its turn.
+            left = answer.toNanos() - (probeSentAt == null ? 0 : now - probeSentAt);
+            if (left <= 0) {
+                fail("nothing came for " + answer.toMillis() + " ms after a ping");
+                return;
+            }
+        }
+        // Never later than this, because the answer may come at once and a new quiet time begin.
+        left = Math.min(left, quiet.toNanos());
+        turns.after(Duration.ofNanos(left).plusMillis(1), this::checkQuiet);
+    }
+
     @Override
     public void onOpen(WebSocket opened) {
         arrived();
@@ -352,6 +392,7 @@ final class BinanceSocket implements WebSocket.Listener {
             webSocket = opened;
             openedNanos = System.nanoTime();
             quietSince = clock();
+            turns.after(quiet, this::checkQuiet);
             owner.opened(this);
         });
         if (webSocket == null) {
@@ -433,6 +474,8 @@ final class BinanceSocket implements WebSocket.Listener {
         handle(from, () -> {
             heardMs = receivedMs;
             quietSince = clock();
+            probe = 0;
+            probeSentAt = null;
             if (unreadable != null) {
                 owner.unreadable(this, text, unreadable);
             } else {

@@ -21,6 +21,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.eclipse.jetty.server.Handler;
 import org.eclipse.jetty.server.Request;
@@ -123,8 +124,8 @@ public final class FakeBinance implements FakeExchange {
     public BinanceSettings settings() {
         return new BinanceSettings(URI.create("http://localhost:" + port()),
                 URI.create("ws://localhost:" + port()), 400, Duration.ofMillis(200), Duration.ofHours(23),
-                Duration.ofMillis(200), Duration.ofSeconds(2), Duration.ofMillis(100), Duration.ofSeconds(1),
-                Duration.ofMillis(20));
+                Duration.ofMillis(200), Duration.ofSeconds(2), Duration.ofSeconds(1), Duration.ofSeconds(1),
+                Duration.ofMillis(100), Duration.ofSeconds(1), Duration.ofMillis(20));
     }
 
     @Override
@@ -362,6 +363,20 @@ public final class FakeBinance implements FakeExchange {
         return List.copyOf(connections.get(index).receivedNanos);
     }
 
+    /** How many pings arrived on a connection. The answers to our own do not count. */
+    public int pingsOn(int index) {
+        return connections.get(index).pings.get();
+    }
+
+    /** Waits until the adapter has read everything that was sent on a connection before this call. */
+    public void awaitRead(int index) {
+        Connection connection = connections.get(index);
+        // A ping is answered when it is read, and messages are read in order.
+        ByteBuffer token = ByteBuffer.allocate(Long.BYTES).putLong(System.nanoTime()).flip();
+        connection.session.sendPing(token.duplicate(), Callback.NOOP);
+        await("answer to a ping", () -> connection.pongs.contains(token));
+    }
+
     @Override
     public void close() {
         timer.shutdownNow();
@@ -378,6 +393,8 @@ public final class FakeBinance implements FakeExchange {
         private final Set<String> answered = ConcurrentHashMap.newKeySet();
         private final Queue<Runnable> waitingAnswers = new ConcurrentLinkedQueue<>();
         private final List<Long> receivedNanos = new CopyOnWriteArrayList<>();
+        private final AtomicInteger pings = new AtomicInteger();
+        private final Set<ByteBuffer> pongs = ConcurrentHashMap.newKeySet();
         private volatile Session session;
         private volatile boolean silent;
         private volatile boolean closed;
@@ -488,6 +505,7 @@ public final class FakeBinance implements FakeExchange {
         @Override
         public void onWebSocketPing(ByteBuffer payload) {
             receivedNanos.add(System.nanoTime());
+            pings.incrementAndGet();
             if (!answeringPings) {
                 return;
             }
@@ -498,6 +516,7 @@ public final class FakeBinance implements FakeExchange {
         @Override
         public void onWebSocketPong(ByteBuffer payload) {
             receivedNanos.add(System.nanoTime());
+            pongs.add(ByteBuffer.allocate(payload.remaining()).put(payload).flip());
         }
 
         @Override

@@ -56,6 +56,8 @@ class BinanceAdapterTest {
     private Duration rotateAfter = NEVER;
     private Duration overlap = Duration.ofMillis(200);
     private Duration silence = Duration.ofSeconds(2);
+    private Duration quiet = Duration.ofSeconds(1);
+    private Duration answer = Duration.ofSeconds(1);
     private Duration backoffMin = Duration.ofMillis(100);
     private Duration backoffMax = Duration.ofSeconds(1);
     private Duration messageInterval = Duration.ofMillis(20);
@@ -70,7 +72,8 @@ class BinanceAdapterTest {
 
     private void start(MarketListener to) {
         adapter = new BinanceAdapter(new BinanceSettings(binance.settings().rest(), stream, pairsPerConnection,
-                refresh, rotateAfter, overlap, silence, backoffMin, backoffMax, messageInterval));
+                refresh, rotateAfter, overlap, silence, quiet, answer, backoffMin, backoffMax,
+                messageInterval));
         adapter.start(to);
     }
 
@@ -461,6 +464,7 @@ class BinanceAdapterTest {
     @Test
     void ourPingsCountTowardsTheMessageLimit() {
         overlap = NEVER; // Every change of the pair list now causes another ping.
+        quiet = NEVER; // And nothing else does.
         messageInterval = Duration.ofMillis(300);
         silence = Duration.ofSeconds(10);
         binance.pingEvery(Duration.ofHours(1));
@@ -512,23 +516,25 @@ class BinanceAdapterTest {
             FakeBinance.await("replacement", () -> binance.connections() == old + 2 && binance.isClosed(old));
         }
 
-        // Pair list, silence, the end of the present socket's time, and a pause in reading or sending.
-        FakeBinance.await("end of the old timers", () -> adapter.waitingTimers() <= 5);
+        // Pair list, silence, quiet, the end of the present socket's time, and a pause in reading or sending.
+        FakeBinance.await("end of the old timers", () -> adapter.waitingTimers() <= 6);
         assertNothingLost();
     }
 
     @Test
     void rotationSurvivesTheOldSocketDyingFirst() {
         overlap = Duration.ofSeconds(10);
+        quiet = NEVER; // The only ping is the one of the rotation.
         binance.answerPings(false); // Only the ids can show that nothing is lost.
         watch(A);
         trade(A, 1);
         listener.awaitTrade(A, 1);
         binance.announceShutdown();
         // The ping shows that the adapter knows of the second subscription.
-        FakeBinance.await("ping", () -> binance.messagesOn(0).size() == 2);
+        FakeBinance.await("ping", () -> binance.pingsOn(0) == 1);
         trade(A, 2);
         trade(A, 3);
+        binance.awaitRead(1); // Without a trade on the new socket, no id shows anything.
 
         binance.cutConnection(0);
         trade(A, 4);
@@ -644,6 +650,90 @@ class BinanceAdapterTest {
 
         assertEquals(LongStream.rangeClosed(1, 200_101).boxed().toList(), ids);
         assertFalse(gap.get());
+    }
+
+    // Quiet and dead connections
+
+    @Test
+    void aCutIsNoticedSoonWheneverItHappens() {
+        silence = Duration.ofSeconds(8);
+        quiet = Duration.ofMillis(300);
+        answer = Duration.ofMillis(500);
+        backoffMin = Duration.ofMillis(50);
+        backoffMax = Duration.ofMillis(100);
+        watch(A);
+
+        // Most of the time is spent in pauses between reading, when the JDK loses the end of the stream.
+        long id = 0;
+        for (int cut = 1; cut <= 10; cut++) {
+            for (int i = 0; i < 60; i++) {
+                trade(A, ++id);
+                sleep(5);
+            }
+            long start = System.nanoTime();
+            binance.cutConnections();
+            int expected = cut;
+            listener.await("gap " + cut, () -> gaps().size() >= expected);
+            long tookMs = (System.nanoTime() - start) / 1_000_000;
+            // 800 ms, and time for a slow machine.
+            assertTrue(tookMs < 3_000, "cut " + cut + " was noticed after " + tookMs + " ms");
+            listener.awaitCovered(A, cut + 1);
+        }
+        assertEquals(10, gaps().size());
+    }
+
+    @Test
+    void aConnectionThatLeavesThePingUnansweredIsReplaced() {
+        silence = Duration.ofSeconds(30);
+        quiet = Duration.ofMillis(300);
+        answer = Duration.ofMillis(500);
+        binance.pingEvery(NEVER);
+        watch(A);
+        trade(A, 1);
+        listener.awaitTrade(A, 1);
+        long lastMs = listener.calls(Traded.class).getLast().receivedMs();
+        binance.goSilent();
+
+        listener.await("gap", () -> !gaps().isEmpty());
+        long tookMs = System.currentTimeMillis() - lastMs;
+        listener.awaitCovered(A, 2);
+
+        assertTrue(tookMs >= 790, "replaced after " + tookMs + " ms");
+        assertEquals(1, binance.pingsOn(0));
+        // From the last message on, not from when the ping went out. The clocks may differ by 1 ms.
+        assertEquals(1, gaps().size());
+        assertTrue(Math.abs(gaps().getFirst().fromMs() - lastMs) <= 1, gaps() + " after " + lastMs);
+    }
+
+    @Test
+    void aQuietConnectionThatAnswersIsKept() {
+        quiet = Duration.ofMillis(200);
+        answer = Duration.ofMillis(1_800); // Must not put off the next ping once an answer has come.
+        binance.pingEvery(NEVER);
+        watch(A);
+
+        sleep(3_000);
+
+        int pings = binance.pingsOn(0);
+        assertTrue(pings >= 3 && pings <= 15, pings + " pings");
+        assertEquals(1, binance.connections());
+        assertNothingLost();
+    }
+
+    @Test
+    void aConnectionThatIsNotQuietIsNotPinged() {
+        quiet = Duration.ofMillis(800);
+        binance.pingEvery(NEVER);
+        watch(A);
+
+        for (int id = 1; id <= 50; id++) {
+            trade(A, id);
+            sleep(50);
+        }
+        assertEquals(0, binance.pingsOn(0));
+
+        FakeBinance.await("ping", () -> binance.pingsOn(0) == 1);
+        assertNothingLost();
     }
 
     // Limits and failures of Binance
@@ -811,6 +901,8 @@ class BinanceAdapterTest {
     @Test
     void aListenerThatBlocksIsNotSilence() {
         silence = Duration.ofMillis(500);
+        quiet = Duration.ofMillis(300);
+        answer = Duration.ofMillis(300);
         CountDownLatch release = new CountDownLatch(1);
         list(A);
         BlockingListener blocking = new BlockingListener(release);
@@ -831,6 +923,8 @@ class BinanceAdapterTest {
     @Test
     void aListenerThatBlocksBetweenTwoMessagesIsNotSilence() {
         silence = Duration.ofMillis(500);
+        quiet = Duration.ofMillis(300);
+        answer = Duration.ofMillis(300);
         AtomicBoolean blocked = new AtomicBoolean();
         RecordingListener blocking = new RecordingListener() {
             @Override
