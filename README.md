@@ -39,7 +39,7 @@ For UI work, run `npm run dev` in `ui/` next to `:web:bootRun`. Vite forwards `/
 `/ws` to port 8080. Add `-PskipUi` to a Gradle build to leave the UI out.
 
 `bootRun` shows the placeholder page. The live page needs `ITWILLF_LIVE=true` and a
-`DATABASE_URL`, which production does not have yet. To see it with made-up events on a
+`DATABASE_URL`; the web app in production has neither yet. To see it with made-up events on a
 throwaway database, on http://localhost:8080:
 
 ```sh
@@ -79,7 +79,18 @@ In `ui/`: `npm ci`, `npx playwright install chromium` once, then
 Every push to `main` runs all the checks, then deploys both apps to Fly. If a check fails,
 nothing is deployed. Before the scanner is replaced, Fly runs its `migrate` command, and a
 failure stops the scanner's deploy. The `FLY_API_TOKEN` repository secret must cover both apps.
-By hand:
+
+The scanner collects nothing in production until a Fly Managed Postgres cluster is attached to it.
+This sets its `DATABASE_URL` secret:
+
+```sh
+fly mpg attach <cluster> -a itwillf-scanner
+```
+
+Do it before the deploy that needs the database, if you can. Attaching restarts the app without
+running `migrate`, so if you attach later, run the last Deploy workflow run on GitHub again.
+
+To deploy by hand:
 
 ```sh
 flyctl deploy . -c deploy/fly.web.toml

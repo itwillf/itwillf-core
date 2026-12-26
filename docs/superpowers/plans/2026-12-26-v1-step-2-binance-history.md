@@ -18,7 +18,7 @@ Step 1 is merged. Its plan lists what each later step owes; this plan covers the
 | --- | --- |
 | 3 | `candles()` on the adapter contract, for backfill; USD conversion, derived from the bars (see "Decisions"); the scanner heartbeat (`Publisher.heartbeat`); loading history at start-up; the web deploy waiting for the migrations, because from then on the web app reads the database |
 | 4 | Bybit passes `ExchangeAdapterContract` (Task 6) |
-| 5 | history writes check the publisher number; the health check covers the database and the exchange feed; `kill_timeout = "30s"` |
+| 5 | history writes check the publisher number; the health check covers the database and the exchange feed |
 | 6 | the load test repeated on Fly, for an hour; metrics for a dashboard (step 2 only logs them) |
 
 **Needed from the maintainer before this goes live, not before it is built:** a Fly Managed Postgres cluster on the Developer plan in `fra`, attached to `itwillf-scanner`, which sets the `DATABASE_URL` secret. The Fly organization must also allow a fourth machine for a moment, because both the migration and the blue-green scanner deploy start one. The [Free plan](https://docs.fly.io/about/free-plan) allows three, and three are in use.
