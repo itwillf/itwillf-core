@@ -1,6 +1,7 @@
 # Collectors, detection, events and Telegram delivery (intent/intent.md, 7.6).
 # Deploy from the repository root: flyctl deploy . -c deploy/fly.scanner.toml
-# No public service: the port below only answers Fly health checks.
+# No [[services]] on purpose: with one, Fly would give the app a public address and start
+# a second scanner as a spare. Port 8081 only answers Fly health checks.
 app = "itwillf-scanner"
 primary_region = "fra" # Binance and Bybit refuse US IPs; stay in Europe.
 
@@ -11,12 +12,6 @@ primary_region = "fra" # Binance and Bybit refuse US IPs; stay in Europe.
   # The new machine starts and must pass its checks before the old one stops.
   # Publishing handover itself is done in-app with a Postgres advisory lock.
   strategy = "bluegreen"
-
-[[services]]
-  internal_port = 8081
-  protocol = "tcp"
-  auto_stop_machines = "off"
-  min_machines_running = 1
 
 [checks]
   [checks.health]

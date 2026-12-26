@@ -53,6 +53,9 @@ Browser tests, in `ui/`: `npm ci`, `npx playwright install chromium` once, then
 
 ## Deploy
 
+Every push to `main` runs all the checks, then deploys both apps to Fly. If a check fails,
+nothing is deployed. The `FLY_API_TOKEN` repository secret must cover both apps. By hand:
+
 ```sh
 flyctl deploy . -c deploy/fly.web.toml
 flyctl deploy . -c deploy/fly.scanner.toml
