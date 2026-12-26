@@ -367,6 +367,59 @@ class SecondBarsTest {
         assertTrue(sink.closed.get(2).unknown().contains(B));
     }
 
+    @Test
+    void aConnectionThatDiesWhileFallingBehindLeavesNoSecondKnownAndQuiet() {
+        bars.covered(1, BOTH, T0);
+        for (int i = 0; i < 50; i++) {
+            trade(1, A, T0 + i * 100L, T0 + i * 100L);
+        }
+        for (int i = 0; i < 10; i++) {
+            trade(1, A, T0 + 5_000 + i * 100L, T0 + 8_000 + i * 100L);
+        }
+        bars.gap(1, new Gap("binance", Set.of("AUSDT", "BUSDT"), T0 + 8_900, Gap.OPEN));
+        bars.advance(T0 + 20_000);
+
+        assertEquals(seconds(T0, 19), starts());
+        for (Instrument pair : BOTH) {
+            for (ClosedSecond second : sink.closed) {
+                boolean unknown = second.unknown().contains(pair)
+                        || sink.unknown.contains(new Correction(pair, second.startMs()));
+                assertEquals(second.startMs() >= T0 + 5_000, unknown,
+                        pair.symbol() + " at " + (second.startMs() - T0));
+            }
+        }
+    }
+
+    @Test
+    void anOpenGapReachesBackByTheHighestDelayOfThePastTenSeconds() {
+        bars.covered(1, Set.of(A), T0);
+        delayedTrade(8_000, T0 + 9_000);
+        delayedTrade(2_000, T0 + 20_000);
+        delayedTrade(0, T0 + 24_000);
+        delayedTrade(0, T0 + 24_000);
+        bars.gap(1, new Gap("binance", Set.of("AUSDT"), T0 + 24_000, Gap.OPEN));
+
+        // The 8 s delay is too old to count, so the gap starts at 10:00:22.
+        assertEquals(List.of(new Correction(A, T0 + 22_000)), sink.unknown);
+    }
+
+    @Test
+    void aBurstDoesNotPileUpGaps() {
+        bars.covered(1, Set.of(A), T0);
+        bars.alive(1, T0 + 1_500);
+        for (int i = 0; i < 100; i++) {
+            trade(1, A, T0 + 60_000, T0 + 1_600 + i);
+        }
+        Gap gap = new Gap("binance", Set.of("AUSDT"), T0 + 3_100, T0 + 3_900);
+        bars.gap(1, gap);
+        bars.gap(1, gap);
+        bars.gap(1, new Gap("binance", Set.of("AUSDT"), T0 + 3_200, T0 + 3_800));
+
+        assertEquals(2, bars.gapsHeld(1));
+        bars.alive(1, T0 + 5_500);
+        assertEquals(List.of(Set.of(), Set.of(A), Set.of(), Set.of(A), Set.of()), unknowns());
+    }
+
     /** A second with a volume of 100 in all, {@code late} of it after the close. */
     private void lateVolume(double late) {
         bars.covered(1, BOTH, T0);

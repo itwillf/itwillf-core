@@ -98,6 +98,12 @@ public final class SecondBars {
         return lateTrades;
     }
 
+    /** How many stretches of missing time wait for their seconds to close. For tests. */
+    int gapsHeld(int connection) {
+        Connection known = connections.get(connection);
+        return known == null ? 0 : known.pairs.values().stream().mapToInt(p -> p.gaps.size()).sum();
+    }
+
     private static long startOfSecond(long ms) {
         return Math.floorDiv(ms, SECOND_MS) * SECOND_MS;
     }
@@ -159,7 +165,9 @@ public final class SecondBars {
             Pair pair = pairs.get(trade.symbol());
             if (trade.timeMs() - receivedMs > MAX_AHEAD_MS) {
                 if (pair != null) {
-                    missing(pair, receivedMs, receivedMs);
+                    // The whole second, so that a burst of such trades is recorded once.
+                    long startMs = startOfSecond(receivedMs);
+                    missing(pair, startMs, startMs + SECOND_MS - 1);
                 }
             } else {
                 delay.add(receivedMs - trade.timeMs(), receivedMs);
@@ -197,6 +205,9 @@ public final class SecondBars {
 
         void gap(Gap gap) {
             boolean wasCovered = coveredPairs > 0;
+            // An open gap starts when the last message arrived. On a feed that runs behind,
+            // trades made up to the delay before that were still on their way.
+            long openFromMs = gap.toMs() == Gap.OPEN ? gap.fromMs() - delay.highestMs() : 0;
             for (String symbol : gap.symbols()) {
                 Pair pair = pairs.get(symbol);
                 if (pair == null) {
@@ -206,8 +217,8 @@ public final class SecondBars {
                     if (pair.isCovered()) {
                         coveredPairs--;
                     }
-                    pair.openGapFrom(gap.fromMs());
-                    correctDelivered(pair, gap.fromMs(), Gap.OPEN);
+                    pair.openGapFrom(openFromMs);
+                    correctDelivered(pair, openFromMs, Gap.OPEN);
                 } else {
                     missing(pair, gap.fromMs(), Math.max(gap.fromMs(), gap.toMs()));
                 }
@@ -224,7 +235,7 @@ public final class SecondBars {
         /** Trades of {@code pair} may be missing from fromMs to toMs, both included. */
         private void missing(Pair pair, long fromMs, long toMs) {
             if (toMs >= nextMs) {
-                pair.gaps.add(new Span(fromMs, toMs));
+                pair.addGap(new Span(fromMs, toMs));
             }
             correctDelivered(pair, fromMs, toMs);
         }
@@ -284,6 +295,10 @@ public final class SecondBars {
         boolean touches(long startMs) {
             return fromMs < startMs + SECOND_MS && toMs >= startMs;
         }
+
+        boolean covers(Span other) {
+            return fromMs <= other.fromMs && toMs >= other.toMs;
+        }
     }
 
     /** One pair on one connection. */
@@ -315,6 +330,12 @@ public final class SecondBars {
         void coverFrom(long fromMs) {
             gaps.add(new Span(openGapFromMs, Math.max(openGapFromMs, fromMs - 1)));
             openGapFromMs = Gap.OPEN;
+        }
+
+        void addGap(Span gap) {
+            if (gaps.isEmpty() || !gaps.getLast().covers(gap)) {
+                gaps.add(gap);
+            }
         }
 
         void openGapFrom(long fromMs) {
@@ -387,6 +408,16 @@ public final class SecondBars {
 
         long medianMs() {
             return (long) median * BUCKET_MS;
+        }
+
+        /** The highest delay of the trades in the window, rounded like the median. 0 if none. */
+        long highestMs() {
+            for (int index = BUCKETS - 1; index > 0; index--) {
+                if (counts[index] > 0) {
+                    return (long) index * BUCKET_MS;
+                }
+            }
+            return 0;
         }
 
         void add(long delayMs, long nowMs) {
