@@ -41,7 +41,7 @@ final class Turns {
         workers.execute(() -> take(task));
     }
 
-    /** Runs the task in another thread after a delay. Call this and {@code cancel} in a turn. */
+    /** Runs the task in another thread after a delay. Call {@code cancel} in a turn. */
     Timer after(Duration delay, Runnable task) {
         Timer timer = new Timer(task);
         timers.schedule(() -> later(timer), delay.toNanos(), TimeUnit.NANOSECONDS);

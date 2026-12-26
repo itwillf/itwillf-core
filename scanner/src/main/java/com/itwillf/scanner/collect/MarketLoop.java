@@ -42,6 +42,8 @@ final class MarketLoop implements MarketListener, AutoCloseable {
 
     private static final long SECOND_MS = 1_000;
     private static final long TICK_NANOS = Duration.ofMillis(200).toNanos();
+    /** Waking up for every single message would cost more CPU than handling it. */
+    private static final long REST_NANOS = Duration.ofMillis(20).toNanos();
     private static final long PUT_NANOS = Duration.ofMillis(100).toNanos();
     private static final Duration CLOSE_LIMIT = Duration.ofSeconds(3);
     private static final long LOG_INTERVAL_NANOS = Duration.ofMinutes(1).toNanos();
@@ -241,16 +243,17 @@ final class MarketLoop implements MarketListener, AutoCloseable {
                 if (waiting > queueMax.get()) {
                     queueMax.accumulateAndGet(waiting, Math::max);
                 }
-                Message message;
-                try {
-                    message = queue.poll(untilTick, TimeUnit.NANOSECONDS);
-                } catch (InterruptedException e) {
-                    continue; // Nobody interrupts it to end it.
-                }
+                Message message = queue.poll();
                 if (message != null) {
                     handle(message);
                 } else if (closing) {
                     break;
+                } else {
+                    try {
+                        TimeUnit.NANOSECONDS.sleep(Math.min(untilTick, REST_NANOS));
+                    } catch (InterruptedException e) {
+                        // Nobody interrupts it to end it. Go on.
+                    }
                 }
             }
             losses.forEach((connection, loss) -> safely(null, () -> missing(connection, loss)));

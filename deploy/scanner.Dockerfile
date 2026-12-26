@@ -9,4 +9,6 @@ FROM eclipse-temurin:21-jre
 WORKDIR /app
 COPY --from=build /src/scanner/build/libs/scanner-*.jar app.jar
 EXPOSE 8081
-ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+# 60% of the memory for the heap; the rest is for what Java keeps outside it, and for the system.
+# The serial collector takes the least CPU, which is what this machine is short of.
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=60", "-XX:+UseSerialGC", "-jar", "/app/app.jar"]

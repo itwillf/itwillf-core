@@ -209,9 +209,17 @@ public final class FakeBinance implements FakeExchange {
 
     @Override
     public void trade(String symbol, double price, double quantity, Side takerSide, long id) {
-        // As little work as possible, because a load test sends 20,000 of these a second.
+        trade(symbol, String.valueOf(price), String.valueOf(quantity), takerSide, id);
+    }
+
+    /** Price and quantity are sent as given; the real ones have 8 decimals. */
+    public void trade(String symbol, String price, String quantity, Side takerSide, long id) {
+        // As little work as possible, because a load test sends 20,000 of these a second. It has
+        // every field of the real message, also those that nobody reads.
+        long now = System.currentTimeMillis();
         String text = tradePrefixes.computeIfAbsent(symbol, FakeBinance::tradePrefix) + id
-                + ",\"p\":\"" + price + "\",\"q\":\"" + quantity + "\",\"T\":" + System.currentTimeMillis()
+                + ",\"p\":\"" + price + "\",\"q\":\"" + quantity + "\",\"f\":" + id + ",\"l\":" + id
+                + ",\"E\":" + now + ",\"T\":" + now
                 + ",\"m\":" + (takerSide == Side.SELL) + ",\"M\":true}}";
         lastTrades.put(symbol, text);
         send(symbol, text);

@@ -26,6 +26,26 @@ import java.util.concurrent.CompletionStage;
  */
 final class BinanceSocket implements WebSocket.Listener {
 
+    /**
+     * The longest pause in reading once nothing is left to read. Waiting for a message costs many
+     * times more CPU than handling it, so messages are left to collect for a while.
+     */
+    private static final Duration MAX_PAUSE = Duration.ofMillis(100);
+    /**
+     * About how many messages may collect in a pause. 100 trades are 23 KB, which always fits the
+     * receive buffer. If it filled up, Binance would have to wait and we would fall behind.
+     */
+    private static final int COLLECTED = 100;
+    /** A message that took longer than this to come was not there yet when it was asked for. */
+    private static final long NOTICEABLE_NANOS = 20_000;
+    /**
+     * Where {@link #emptiness} means that nothing is left to read. The JDK hands over a long backlog
+     * in pieces of 16 KB, about 70 trades, and there is a wait before each piece. So one wait does
+     * not count, but two do that are up to four messages apart.
+     */
+    private static final int EMPTY = 8;
+    private static final int WAITED = 6;
+
     /** What the socket tells its owner. Nothing after {@link #discard}. */
     interface Owner {
         void opened(BinanceSocket socket);
@@ -112,6 +132,18 @@ final class BinanceSocket implements WebSocket.Listener {
     private volatile long busySinceNanos;
     private long busyNanos;
     private long quietSince;
+
+    // Only used by the callbacks, which come one at a time.
+    /** Messages since the last pause began, and when that was. */
+    private int messages;
+    private long pausedAtNanos = System.nanoTime();
+    private long arrivedNanos;
+    private long askedNanos;
+    /** How long the last message was worked on. */
+    private long workNanos;
+    /** Goes up with a message that had to be waited for, and down with one that was there. */
+    private int emptiness;
+    private boolean paused = true;
 
     BinanceSocket(Owner owner, Turns turns, BinanceSettings settings) {
         this.owner = owner;
@@ -292,6 +324,7 @@ final class BinanceSocket implements WebSocket.Listener {
 
     @Override
     public void onOpen(WebSocket opened) {
+        arrived();
         handle(opened, () -> {
             webSocket = opened;
             openedNanos = System.nanoTime();
@@ -305,9 +338,10 @@ final class BinanceSocket implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onText(WebSocket from, CharSequence data, boolean last) {
+        arrived();
         if (!last) {
             parts.append(data);
-            from.request(1);
+            askForNext(from);
             return null;
         }
         String text = data.toString();
@@ -328,6 +362,7 @@ final class BinanceSocket implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onBinary(WebSocket from, ByteBuffer data, boolean last) {
+        arrived();
         received(from, new BinanceMessage.Other(), null, null);
         return null;
     }
@@ -335,12 +370,14 @@ final class BinanceSocket implements WebSocket.Listener {
     /** The JDK has answered it already. */
     @Override
     public CompletionStage<?> onPing(WebSocket from, ByteBuffer data) {
+        arrived();
         received(from, new BinanceMessage.Other(), null, null);
         return null;
     }
 
     @Override
     public CompletionStage<?> onPong(WebSocket from, ByteBuffer data) {
+        arrived();
         // One that answers no ping of ours is allowed, and proves nothing.
         received(from, data.remaining() == Long.BYTES
                 ? new BinanceMessage.Pong(data.getLong()) : new BinanceMessage.Other(), null, null);
@@ -395,7 +432,37 @@ final class BinanceSocket implements WebSocket.Listener {
                 busy = false;
             }
         });
-        from.request(1);
+        askForNext(from);
+    }
+
+    /** To be called first for every message. */
+    private void arrived() {
+        arrivedNanos = System.nanoTime();
+        messages++;
+        if (paused) {
+            paused = false;
+            emptiness = 0;
+        } else if (arrivedNanos - askedNanos > Math.max(NOTICEABLE_NANOS, 2 * workNanos)) {
+            // Compared with the work, because everything takes longer on a slow machine.
+            emptiness += WAITED;
+        } else if (emptiness > 0) {
+            emptiness--;
+        }
+    }
+
+    /** Reads on while there is something to read, and then pauses. */
+    private void askForNext(WebSocket from) {
+        askedNanos = System.nanoTime();
+        workNanos = askedNanos - arrivedNanos;
+        if (emptiness < EMPTY) {
+            from.request(1);
+            return;
+        }
+        long pause = Math.min(MAX_PAUSE.toNanos(), (askedNanos - pausedAtNanos) / messages * COLLECTED);
+        paused = true;
+        pausedAtNanos = askedNanos;
+        messages = 0;
+        turns.after(Duration.ofNanos(pause), () -> from.request(1));
     }
 
     private void read(BinanceMessage message, long receivedMs, long receivedNanos) {

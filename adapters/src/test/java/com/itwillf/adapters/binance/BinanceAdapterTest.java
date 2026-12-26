@@ -138,6 +138,23 @@ class BinanceAdapterTest {
     }
 
     @Test
+    void readsATrickleOfTradesInBatches() {
+        list("BTCUSDT");
+        start(listener);
+        listener.awaitCovered("BTCUSDT", 1);
+        for (int id = 1; id <= 300; id++) {
+            trade("BTCUSDT", id);
+            sleep(3);
+        }
+        listener.awaitTrade("BTCUSDT", 300);
+        List<Long> arrivals = listener.calls(Traded.class).stream().map(Traded::receivedMs).toList();
+        assertEquals(LongStream.rangeClosed(1, 300).boxed().toList(), listener.ids("BTCUSDT"));
+        long pauses = IntStream.range(1, arrivals.size())
+                .filter(i -> arrivals.get(i) - arrivals.get(i - 1) >= 50).count();
+        assertTrue(pauses >= 5, "arrived at " + arrivals);
+    }
+
+    @Test
     void aJumpAcrossAReconnectIsNotASecondGap() {
         watch(A);
         trade(A, 5);

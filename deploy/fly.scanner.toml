@@ -25,6 +25,7 @@ primary_region = "fra" # Binance and Bybit refuse US IPs; stay in Europe.
     timeout = "5s"
     grace_period = "60s"
 
+# Chosen by docs/load-tests/2026-12-step-2.md.
 [[vm]]
-  size = "shared-cpu-1x"
-  memory = "1gb"
+  size = "shared-cpu-2x"
+  memory = "2gb"
