@@ -57,6 +57,12 @@ trade on every Binance spot pair. It keeps 10-second bars for 3 days and one-min
 logs a line of figures about this. Without a `DATABASE_URL` it starts, stays healthy and collects
 nothing.
 
+It compares each pair with its own past day and with the market, and publishes what is unusual as
+events. After a start it first reads the past day from the database, and asks Binance for what is
+missing. That takes a few minutes with an empty database, and seconds after a restart. The numbers
+that decide what is unusual are in `scanner/src/main/resources/application.yml` under
+`itwillf.detection`; one of them can be replaced with, for example, `--itwillf.detection.page-bar=7`.
+
 The scanner does not create the tables itself. Do that first, and again after a change to the
 schema:
 

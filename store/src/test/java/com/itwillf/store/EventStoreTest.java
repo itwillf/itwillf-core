@@ -1,5 +1,6 @@
 package com.itwillf.store;
 
+import com.itwillf.core.event.EndReason;
 import com.itwillf.core.event.Event;
 import com.itwillf.core.event.EventMemory;
 import com.itwillf.core.event.Extreme;
@@ -20,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
@@ -192,6 +194,7 @@ class EventStoreTest {
         assertThrows(StalePublisherException.class, () -> old.publish(List.of(building(A, 0))));
         assertThrows(StalePublisherException.class, () -> old.publishTracked(List.of(tracked(building(A, 0)))));
         assertThrows(StalePublisherException.class, () -> old.heartbeat(status(0)));
+        assertThrows(StalePublisherException.class, () -> old.endLost("binance", Set.of(), START));
 
         assertEquals(0, store.currentRevision());
         assertEquals(List.of(), store.latest(50));
@@ -455,6 +458,48 @@ class EventStoreTest {
                 """.formatted(A));
 
         assertEquals("1", query("select count(*) from event where memory is null"));
+    }
+
+    @Test
+    void openEventsThatNobodyGoesOnWithEnd() throws SQLException {
+        UUID unreadable = new UUID(1, 1);
+        UUID newer = new UUID(1, 2);
+        UUID over = new UUID(1, 3);
+        var publisher = store.claim();
+        publisher.publish(List.of(building(A, 0)));
+        publisher.publishTracked(List.of(tracked(building(B, 0)), tracked(building(unreadable, 0)),
+                tracked(building(newer, 0)), tracked(sample(over, Level.MOVE, Phase.OVER, 0, 10))));
+        execute("update event set memory = '{}' where id = '" + unreadable + "'");
+        execute("update event set phase = 'exploding', body = body || '{\"phase\":\"exploding\",\"addedLater\":1}'"
+                + " where id = '" + newer + "'");
+        Instant now = START.plusSeconds(100);
+
+        assertEquals(0, publisher.endLost("kraken", Set.of(), now));
+        assertEquals(3, publisher.endLost("binance", Set.of(B), now));
+        assertEquals(0, publisher.endLost("binance", Set.of(B), now));
+
+        var ended = store.changedAfter(5, 50);
+        assertEquals(Set.of(A, unreadable, newer), Set.copyOf(ids(ended)));
+        assertEquals(List.of(6L, 7L, 8L), ended.stream().map(StoredEvent::revision).toList());
+        for (StoredEvent stored : ended) {
+            Event event = EventJson.readEvent(stored.json());
+            Event before = building(stored.id(), 0);
+            // Every other field is as it was, so the page can read it as before.
+            assertEquals(new Event(before.id(), stored.revision(), before.coin(), before.level(), Phase.OVER,
+                    before.direction(), before.headline(), before.startedAt(), before.detectedAt(),
+                    before.alertedAt(), now, now, EndReason.DATA_LOST, before.priceChangePct(),
+                    before.peakPriceChangePct(), before.volumeMultiple(), before.windowSeconds(),
+                    before.buySharePct(), before.strength(), before.venues(), before.market(),
+                    before.chartUrl(), before.listedAt(), false), event);
+        }
+        // Written as the page expects, except for the order of the fields.
+        assertEquals("over data_lost 2026-12-25T10:01:40Z 2026-12-25T10:01:40Z", query("select concat_ws(' ',"
+                + " body ->> 'phase', body ->> 'endReason', body ->> 'endedAt', body ->> 'updatedAt')"
+                + " from event where id = '" + A + "'"));
+        assertEquals("1", query("select body ->> 'addedLater' from event where id = '" + newer + "'"));
+        assertEquals("3", query("select count(*) from event_revision where body ->> 'endReason' = 'data_lost'"));
+        assertEquals(List.of(B, over), resumableIds("binance", START));
+        assertEquals(5, store.latest(50).size());
     }
 
     private List<UUID> resumableIds(String exchange, Instant endedAfter) {

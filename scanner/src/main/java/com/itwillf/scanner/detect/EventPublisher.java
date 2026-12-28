@@ -1,0 +1,269 @@
+package com.itwillf.scanner.detect;
+
+import static java.util.Objects.requireNonNull;
+
+import com.itwillf.core.event.Event;
+import com.itwillf.core.event.Level;
+import com.itwillf.core.event.TrackedEvent;
+import com.itwillf.core.status.ScannerStatus;
+import com.itwillf.store.StoreException;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Supplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Publishes events and heartbeats on a thread of its own. Holds the newest state of each event that
+ * changed, so that an outage of the database costs memory for events, not for their changes.
+ */
+public final class EventPublisher implements AutoCloseable {
+
+    private static final Logger log = LoggerFactory.getLogger(EventPublisher.class);
+
+    private static final long INTERVAL_MS = 200;
+    private static final long RETRY_MS = 1_000;
+    /** How soon to look again for the first heartbeat. */
+    private static final long FIRST_BEAT_MS = 200;
+    private static final Duration BEAT_INTERVAL = Duration.ofSeconds(10);
+    /** In one transaction. */
+    private static final int MAX_BATCH = 200;
+    private static final Duration CLOSE_LIMIT = Duration.ofSeconds(3);
+
+    private final Takeover takeover;
+    private final long beatMs;
+
+    // Used by the publishing thread only.
+    private Supplier<Optional<ScannerStatus>> heartbeat;
+    private long nextBeatAt = System.nanoTime();
+    private boolean failing;
+
+    // Guarded by lock.
+    private final Object lock = new Object();
+    private final Map<UUID, TrackedEvent> waiting = new LinkedHashMap<>();
+    /** The events that are not over, published or not. */
+    private final Map<UUID, Level> open = new HashMap<>();
+    private Thread thread;
+    private boolean closing;
+
+    public EventPublisher(Takeover takeover) {
+        this(takeover, BEAT_INTERVAL);
+    }
+
+    EventPublisher(Takeover takeover, Duration beatInterval) {
+        this.takeover = requireNonNull(takeover, "takeover");
+        beatMs = beatInterval.toMillis();
+    }
+
+    /** @param heartbeat asked every 10 s, and more often until it has something to say */
+    public void start(Supplier<Optional<ScannerStatus>> heartbeat) {
+        synchronized (lock) {
+            if (thread != null || closing) {
+                throw new IllegalStateException("already started or closed");
+            }
+            this.heartbeat = requireNonNull(heartbeat, "heartbeat");
+            thread = Thread.ofPlatform().name("event-publisher").daemon().start(this::run);
+        }
+    }
+
+    /** Publishes from now on. Returns the stored events to go on with. */
+    public List<TrackedEvent> begin() {
+        List<TrackedEvent> events = takeover.start();
+        synchronized (lock) {
+            events.stream().map(TrackedEvent::event).filter(event -> event.endReason() == null)
+                    .forEach(event -> open.put(event.id(), event.level()));
+        }
+        return events;
+    }
+
+    /** Never waits for the database. */
+    public void changed(TrackedEvent tracked) {
+        Event event = tracked.event();
+        String news;
+        synchronized (lock) {
+            news = news(event);
+            waiting.put(event.id(), tracked);
+            lock.notifyAll();
+        }
+        if (news != null) {
+            log.info("Event {} on {} {}", event.id(), Failures.printable(event.coin()), news);
+        }
+    }
+
+    /** What is worth a line in the log, or null. */
+    private String news(Event event) {
+        if (event.endReason() != null) {
+            return open.remove(event.id()) == null ? null : "ended: " + event.endReason();
+        }
+        Level before = open.put(event.id(), event.level());
+        if (before == null) {
+            return "opened: " + event.direction() + ", " + event.level();
+        }
+        return before == event.level() ? null : "is now an alert";
+    }
+
+    /** How many events have a state that is not published. */
+    public int waiting() {
+        synchronized (lock) {
+            return waiting.size();
+        }
+    }
+
+    boolean isPublishing() {
+        return takeover.isPublishing();
+    }
+
+    // The publishing thread
+
+    private void run() {
+        try {
+            while (awaitWork()) {
+                long pauseMs = INTERVAL_MS;
+                try {
+                    if (publish() | beat()) {
+                        succeeded();
+                    }
+                } catch (StoreException e) {
+                    failed(e);
+                    pauseMs = RETRY_MS;
+                } catch (RuntimeException | Error e) {
+                    log.error("Could not publish", e);
+                    nextBeatAt = System.nanoTime() + beatMs * 1_000_000;
+                    pauseMs = RETRY_MS;
+                }
+                Thread.sleep(pauseMs);
+            }
+        } catch (InterruptedException e) {
+            // Closed, and out of time.
+        }
+    }
+
+    /** Returns false once it is closed and nothing is left to publish. */
+    private boolean awaitWork() throws InterruptedException {
+        synchronized (lock) {
+            while (true) {
+                boolean publishable = takeover.isPublishing() && !waiting.isEmpty();
+                if (closing || publishable) {
+                    return publishable;
+                }
+                long beatInMs = Math.ceilDiv(nextBeatAt - System.nanoTime(), 1_000_000);
+                if (beatInMs <= 0) {
+                    return true;
+                }
+                lock.wait(beatInMs);
+            }
+        }
+    }
+
+    /** Returns whether anything was written. */
+    private boolean publish() {
+        List<TrackedEvent> batch;
+        synchronized (lock) {
+            batch = waiting.values().stream().limit(MAX_BATCH).toList();
+        }
+        if (batch.isEmpty()) {
+            return false;
+        }
+        boolean written;
+        try {
+            written = takeover.write(publisher -> publisher.publishTracked(batch));
+        } catch (StoreException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // It cannot be written, now or later. The next change may be fine.
+            published(batch);
+            throw e;
+        }
+        if (written) {
+            published(batch);
+        }
+        return written;
+    }
+
+    private void published(List<TrackedEvent> batch) {
+        synchronized (lock) {
+            for (TrackedEvent tracked : batch) {
+                // Unless it changed again in the meantime.
+                waiting.computeIfPresent(tracked.event().id(),
+                        (id, newest) -> newest == tracked ? null : newest);
+            }
+        }
+    }
+
+    /** If it is time: a heartbeat, or a look at the scanner that took over. Whether it was written. */
+    private boolean beat() {
+        if (System.nanoTime() - nextBeatAt < 0) {
+            return false;
+        }
+        long nextMs = beatMs;
+        boolean written = false;
+        if (takeover.isReplaced()) {
+            takeover.takeBackIfSilent(known());
+        } else {
+            Optional<ScannerStatus> status = takeover.isPublishing() ? heartbeat.get() : Optional.empty();
+            if (status.isPresent()) {
+                written = takeover.write(publisher -> publisher.heartbeat(status.get()));
+            } else {
+                nextMs = Math.min(FIRST_BEAT_MS, beatMs);
+            }
+        }
+        nextBeatAt = System.nanoTime() + nextMs * 1_000_000;
+        return written;
+    }
+
+    /** The events that this scanner goes on with, or has yet to publish the end of. */
+    private Set<UUID> known() {
+        synchronized (lock) {
+            Set<UUID> known = new HashSet<>(open.keySet());
+            known.addAll(waiting.keySet());
+            return known;
+        }
+    }
+
+    private void failed(StoreException e) {
+        if (!failing) {
+            failing = true;
+            log.warn("Cannot publish events, retrying every {} ms: {}", RETRY_MS, Failures.describe(e));
+        }
+    }
+
+    private void succeeded() {
+        if (failing) {
+            failing = false;
+            log.info("Publishing events again");
+        }
+    }
+
+    /** Takes up to 3 s for what is left. */
+    @Override
+    public void close() {
+        Thread running;
+        synchronized (lock) {
+            if (closing) {
+                return;
+            }
+            closing = true;
+            lock.notifyAll();
+            running = thread;
+        }
+        if (running == null) {
+            return;
+        }
+        try {
+            if (running.join(CLOSE_LIMIT)) {
+                return;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        running.interrupt();
+        log.warn("Closing with {} events not published", waiting());
+    }
+}

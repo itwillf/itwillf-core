@@ -2,25 +2,49 @@ package com.itwillf.scanner.collect;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.itwillf.core.MarketWatch;
+import com.itwillf.core.detect.DetectionSettings;
+import com.itwillf.core.detect.DetectionSettings.BusyPeriods;
+import com.itwillf.core.detect.DetectionSettings.Window;
+import com.itwillf.scanner.detect.CoinsFile;
+import com.itwillf.scanner.detect.EventPublisher;
+import com.itwillf.scanner.detect.LiveWatch;
+import com.itwillf.scanner.detect.Takeover;
+import com.itwillf.scanner.detect.WarmUp;
 import com.itwillf.store.BarStore;
 import com.itwillf.store.Database;
+import com.itwillf.store.EventStore;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 class MinuteReportTest {
 
+    private static final DetectionSettings SETTINGS = new DetectionSettings(
+            List.of(new Window(60, 0.02, 0.008, 0.0035, 1)), 250_000, 25_000, 10, 5, 0.6, 2, 6, 12,
+            new BusyPeriods(3, 60, 0.15, 2));
+
     @Test
     void hasEveryFieldOnOneLine() {
+        Clock clock = Clock.systemUTC();
         try (var pool = Database.open("postgresql://me@localhost:1/db", 1);
              var writer = new HistoryWriter(new BarStore(pool), Duration.ofSeconds(1));
-             var loop = new MarketLoop("binance", 10, writer::add, Clock.systemUTC());
-             var report = new MinuteReport(loop, writer)) {
+             var publisher = new EventPublisher(new Takeover("binance", new EventStore(pool), clock))) {
+            var watch = new LiveWatch(new MarketWatch("binance", SETTINGS, CoinsFile.read(),
+                    UUID::randomUUID, publisher::changed));
+            var warmUp = new WarmUp("binance", new BarStore(pool), watch, publisher::begin, clock);
+            var loop = new MarketLoop("binance", 10, watch, writer::add, clock);
+            var report = new MinuteReport(loop, writer, warmUp, watch, publisher);
             loop.onAlive(0, 0);
             String line = report.line();
 
             assertTrue(line.matches("pairs=0 trades=0 tradesPerSecondPeak=0 delayMs=-1 late=0 gaps=0 lost=0"
-                    + " queueMax=0 cpuMs=\\d+ heapMb=\\d+ blockBytes=0 blocksWaiting=0"), line);
+                    + " queueMax=0 cpuMs=\\d+ heapMb=\\d+ blockBytes=0 blocksWaiting=0"
+                    + " ready=0 detections=0 eventsOpen=0 eventsWaiting=0 secondMsMax=0"), line);
+            report.close();
+            loop.close();
         }
     }
 }

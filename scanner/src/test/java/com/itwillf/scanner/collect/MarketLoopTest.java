@@ -7,6 +7,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.core.market.Bar;
 import com.itwillf.core.market.BarChunk;
+import com.itwillf.core.market.BarSink;
+import com.itwillf.core.market.ClosedSecond;
+import com.itwillf.core.market.ConnectionState;
 import com.itwillf.core.market.Gap;
 import com.itwillf.core.market.Instrument;
 import com.itwillf.core.market.Side;
@@ -15,8 +18,13 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -37,7 +45,11 @@ class MarketLoopTest {
     private long handled;
 
     private static MarketLoop loop(int queueSize, Consumer<BarChunk> done) {
-        return new MarketLoop("binance", queueSize, done, CLOCK);
+        return loop(queueSize, new Watch(), done);
+    }
+
+    private static MarketLoop loop(int queueSize, BarSink watch, Consumer<BarChunk> done) {
+        return new MarketLoop("binance", queueSize, watch, done, CLOCK);
     }
 
     @AfterEach
@@ -225,6 +237,98 @@ class MarketLoopTest {
         MarketLoop.Counts next = loop.takeCounts();
         assertEquals(3, next.pairs());
         assertEquals(0, next.trades() + next.tradesPerSecondPeak() + next.late() + next.queueMax());
+    }
+
+    @Test
+    void theWatchSeesEverySecondEvenIfItsMinuteCannotBeHandedOver() throws InterruptedException {
+        Watch watch = new Watch();
+        loop = loop(1_000, watch, chunk -> {
+            throw new IllegalStateException("made up by the test");
+        });
+        loop.onCovered(0, Set.of(BTC), MINUTE);
+        loop.onAlive(0, MINUTE + 100_500);
+        loop.onGap(0, new Gap("binance", Set.of("BTCUSDT"), MINUTE + 99_000, MINUTE + 99_000));
+        loop.start();
+        loop.close();
+
+        // The minute was finished by second 89, and an error ends the work on its message.
+        assertEquals(90, watch.seconds.size());
+        assertEquals(MINUTE + 89_000, watch.seconds.getLast());
+        assertEquals(1, watch.threads.size());
+    }
+
+    @Test
+    void theWatchHearsOfCorrections() {
+        Watch watch = new Watch();
+        loop = loop(1_000, watch, chunks::add);
+        loop.onCovered(0, Set.of(BTC), MINUTE);
+        loop.onAlive(0, MINUTE + 10_500);
+        loop.onGap(0, new Gap("binance", Set.of("BTCUSDT"), MINUTE + 5_000, MINUTE + 5_000));
+        loop.start();
+        loop.close();
+
+        assertEquals(List.of(MINUTE + 5_000), watch.unknown);
+    }
+
+    @Test
+    void executeRunsOnTheLoopInOrderAndWaitsForRoom() throws InterruptedException {
+        Watch watch = new Watch();
+        loop = loop(10, watch, chunks::add);
+        loop.onCovered(0, Set.of(BTC), MINUTE);
+        for (int i = 0; i < 9; i++) {
+            loop.onAlive(0, MINUTE + 1_500);
+        }
+        Set<Thread> threads = new HashSet<>();
+        Thread caller = Thread.ofPlatform().start(() -> loop.execute(() -> {
+            assertEquals(1, watch.seconds.size());
+            threads.add(Thread.currentThread());
+        }));
+        caller.join(300);
+        assertTrue(caller.isAlive(), "it did not wait");
+        loop.start();
+        caller.join(5_000);
+        loop.close();
+        loop.execute(() -> threads.add(null));
+
+        assertEquals(watch.threads, threads);
+    }
+
+    @Test
+    void knowsWhichPairsAreDelivered() {
+        loop = loop(1_000, chunks::add);
+        loop.onCovered(0, Set.of(BTC), MINUTE);
+        loop.onAlive(0, MINUTE + 1_500);
+        loop.onCovered(0, Set.of(ETH), MINUTE + 1_000);
+        loop.onConnection(new ConnectionState("binance", 0, true));
+        loop.onAlive(0, MINUTE + 1_600);
+        CompletableFuture<Boolean> early = new CompletableFuture<>();
+        loop.execute(() -> early.complete(loop.coverage().isComplete()));
+        loop.onAlive(0, MINUTE + 2_500);
+        loop.start();
+        loop.close();
+
+        assertFalse(early.join());
+        assertTrue(loop.coverage().isComplete());
+        assertEquals(Set.of(BTC, ETH), loop.coverage().pairs());
+    }
+
+    /** Remembers what it was told. */
+    private static final class Watch implements BarSink {
+
+        final List<Long> seconds = new CopyOnWriteArrayList<>();
+        final List<Long> unknown = new CopyOnWriteArrayList<>();
+        final Set<Thread> threads = ConcurrentHashMap.newKeySet();
+
+        @Override
+        public void closed(ClosedSecond second) {
+            seconds.add(second.startMs());
+            threads.add(Thread.currentThread());
+        }
+
+        @Override
+        public void unknown(Instrument pair, long startMs) {
+            unknown.add(startMs);
+        }
     }
 
     private void trade(int connection, Instrument pair, long offsetMs) {

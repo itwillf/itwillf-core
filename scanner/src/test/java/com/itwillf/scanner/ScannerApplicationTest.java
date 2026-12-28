@@ -13,6 +13,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -47,8 +48,20 @@ class ScannerApplicationTest {
     @Test
     void isHealthyWhileTheDatabaseIsDown() throws Exception {
         try (var app = start("postgresql://me:s3cret@localhost:1/db")) {
-            assertEquals(1, app.getBeansOfType(DataSource.class).size());
+            assertEquals(2, app.getBeansOfType(DataSource.class).size());
             assertHealthy(app);
+        }
+    }
+
+    /** Each hands what it still has to the next, and Spring closes a bean before those it depends on. */
+    @Test
+    void closesInTheOrderOfTheData() {
+        try (var app = start("postgresql://me:s3cret@localhost:1/db")) {
+            var order = List.of("binanceAdapter", "marketLoop", "warmUp", "eventPublisher", "historyWriter");
+            for (int i = 1; i < order.size(); i++) {
+                List<String> closedBefore = List.of(app.getBeanFactory().getDependentBeans(order.get(i)));
+                assertTrue(closedBefore.contains(order.get(i - 1)), order.get(i) + ": " + closedBefore);
+            }
         }
     }
 

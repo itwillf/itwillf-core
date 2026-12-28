@@ -17,6 +17,10 @@ public final class EventStore {
 
     private static final System.Logger LOG = System.getLogger(EventStore.class.getName());
 
+    /** A condition on {@code event}. An event's exchange, the parameter, is that of its venues. */
+    static final String OF_EXCHANGE =
+            "body -> 'venues' @> jsonb_build_array(jsonb_build_object('exchange', ?::text))";
+
     private final DataSource dataSource;
 
     public EventStore(DataSource dataSource) {
@@ -80,14 +84,12 @@ public final class EventStore {
      */
     public List<TrackedEvent> resumable(String exchange, Instant endedAfter) {
         return inTransaction(dataSource, connection -> {
-            // An event's exchange is that of its venues.
             try (var statement = connection.prepareStatement("""
                     select id, body::text, memory::text from event
-                    where memory is not null
-                      and body -> 'venues' @> jsonb_build_array(jsonb_build_object('exchange', ?::text))
+                    where memory is not null and %s
                       and (phase <> 'over' or (body ->> 'endedAt')::timestamptz > ?)
                     order by started_at, id
-                    """)) {
+                    """.formatted(OF_EXCHANGE))) {
                 statement.setString(1, exchange);
                 Publisher.setInstant(statement, 2, endedAfter);
                 try (ResultSet rows = statement.executeQuery()) {
