@@ -27,9 +27,9 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Gives the detection its past, on a thread of its own: first what is stored, then candles from the
- * exchange for the pairs that lack more than an hour of the past day. Once the pairs have their past,
- * except for a few that keep failing, it takes over publishing and lets the detection begin. After that it does the same for each pair
- * that appears later.
+ * exchange for the pairs that lack more than an hour of the past day. Once the pairs have their
+ * past, except for a few that keep failing, it takes over publishing and lets the detection begin.
+ * After that it does the same for each pair that appears later.
  */
 public final class WarmUp implements AutoCloseable {
 

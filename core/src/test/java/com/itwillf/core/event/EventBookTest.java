@@ -708,6 +708,7 @@ class EventBookTest {
         assertEquals(8, lastEvent().strength(), 1e-9);
 
         // 10 of the 16% are beyond the 200 at which this pair started.
+        prices.set(XYZ_TRY, ms(6), 180 / 0.84);
         prices.set(XYZ_TRY, ms(16), 180);
         second(16, move(XYZ_TRY, 16, -0.16, 32));
 
@@ -722,6 +723,7 @@ class EventBookTest {
         prices.set(XYZ_BTC, ms(0), 200);
         prices.set(XYZ_BTC, ms(10), 220);
         second(10, 110, from(200, move(XYZ_BTC, 10, 0.1, 8)));
+        prices.set(XYZ_BTC, ms(4), 192 / 0.87);
         prices.set(XYZ_BTC, ms(14), 192);
         second(14, 96, move(XYZ_BTC, 14, -0.13, 26));
         assertEquals(2, events().size());
@@ -729,11 +731,13 @@ class EventBookTest {
         assertEquals(8, lastEvent().strength(), 1e-9);
 
         prices.liquid.put("XYZ", XYZ);
+        prices.set(XYZ, ms(6), 90 / 0.84);
         second(16, 90, move(XYZ, 16, -0.16, 32));
         assertEquals("XYZUSDT", last().memory().leadSymbol());
         assertEquals(-10, lastEvent().priceChangePct(), 1e-9);
         assertEquals(20, lastEvent().strength(), 1e-9);
 
+        prices.set(XYZ, ms(8), 88 / 0.84);
         second(18, 88, move(XYZ, 18, -0.16, 32));
         assertEquals(24, lastEvent().strength(), 1e-9);
     }

@@ -149,6 +149,21 @@ class ReplayTest {
         assertEquals(Instant.ofEpochMilli(START + 10 * MINUTE_MS).toString(), event.get("listed_at"));
     }
 
+    /** The detection forgets a pair only after a day, so it need not be told of it again. */
+    @Test
+    void aNewListingThatMissesAMinuteIsStillNew() throws Exception {
+        past(START, BTC);
+        minutes(START, 10, -1, BTC);
+        minutes(START + 10 * MINUTE_MS, 5, -1, BTC, NEW);
+        minutes(START + 15 * MINUTE_MS, 1, -1, BTC);
+        minutes(START + 16 * MINUTE_MS, 44, 24, BTC, NEW);
+
+        Map<String, String> event = only(replay(10, START, START + HOUR_MS));
+
+        assertEquals("NEW", event.get("coin"));
+        assertEquals(Instant.ofEpochMilli(START + 10 * MINUTE_MS).toString(), event.get("listed_at"));
+    }
+
     /** By then the detection has forgotten it. */
     @Test
     void aPairThatWasAwayForMoreThanADayIsEvaluatedAgain() throws Exception {
