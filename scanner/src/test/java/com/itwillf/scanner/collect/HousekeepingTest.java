@@ -1,6 +1,8 @@
 package com.itwillf.scanner.collect;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.core.market.Bar;
 import com.itwillf.core.market.BarChunk;
@@ -21,7 +23,11 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
+@ExtendWith(OutputCaptureExtension.class)
 class HousekeepingTest {
 
     private static final Instant NOW = Instant.parse("2026-12-25T10:30:00Z");
@@ -79,6 +85,20 @@ class HousekeepingTest {
 
         assertEquals(0, count(10));
         assertEquals(1, count(60));
+    }
+
+    @Test
+    void doesNotLogWhereTheDatabaseIs(CapturedOutput output) {
+        pool.close();
+        // Nobody listens on port 1.
+        pool = Database.open("postgresql://u:p@localhost:1/db", 1);
+        try (var unreachable = new Housekeeping("binance", new BarStore(pool), new Cleanup(pool),
+                Clock.fixed(NOW, ZoneOffset.UTC))) {
+            unreachable.run();
+        }
+
+        assertTrue(output.getAll().contains("Could not delete old rows"), output.getAll());
+        assertFalse(output.getAll().contains("localhost:1 "), output.getAll());
     }
 
     private void put(Instant start) {

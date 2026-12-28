@@ -12,6 +12,12 @@ management:
       exposure:
         include: health
 
+logging:
+  level:
+    # Warns of every connection it gives up, which is one a second while the database only answers
+    # reads. The parts that use the database log what fails, once.
+    com.zaxxer.hikari.pool.ProxyConnection: error
+
 # Without DATABASE_URL the scanner runs, but collects nothing.
 itwillf:
   database-url: ${DATABASE_URL:}

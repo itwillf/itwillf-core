@@ -1,6 +1,7 @@
 package com.itwillf.scanner.collect;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.adapters.testing.FakeBinance;
@@ -68,6 +69,10 @@ class HistoryWriterTest {
             assertEquals(0, writer.takeBytes());
         }
         assertEquals(List.of(0, 1, 2), stored());
+        // Neither the address nor a stack trace that has it.
+        assertFalse(output.getAll().contains("SQLException:"), output.getAll());
+        assertFalse(output.getAll().lines().anyMatch(line -> line.contains("HistoryWriter")
+                && line.contains("localhost")), output.getAll());
     }
 
     @Test

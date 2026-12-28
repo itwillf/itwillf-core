@@ -44,7 +44,8 @@ public final class EventPublisher implements AutoCloseable {
     // Used by the publishing thread only.
     private Supplier<Optional<ScannerStatus>> heartbeat;
     private long nextBeatAt = System.nanoTime();
-    private boolean failing;
+    private final Outage publishing = new Outage("Cannot publish events", "Publishing events again");
+    private final Outage beating = new Outage("Cannot send heartbeats", "Sending heartbeats again");
     /** The events whose newest state was dropped, so that each is logged once. */
     private final Set<UUID> unwritable = new HashSet<>();
 
@@ -129,8 +130,8 @@ public final class EventPublisher implements AutoCloseable {
         try {
             while (awaitWork()) {
                 // Each on its own: what is wrong with one must not hold up the other.
-                boolean published = attempt(this::publish);
-                boolean beaten = attempt(this::beatIfDue);
+                boolean published = attempt(this::publish, publishing);
+                boolean beaten = attempt(this::beatIfDue, beating);
                 Thread.sleep(published && beaten ? INTERVAL_MS : RETRY_MS);
             }
         } catch (InterruptedException e) {
@@ -139,14 +140,14 @@ public final class EventPublisher implements AutoCloseable {
     }
 
     /** Returns whether it did not fail. The work returns whether it wrote anything. */
-    private boolean attempt(BooleanSupplier work) {
+    private static boolean attempt(BooleanSupplier work, Outage outage) {
         try {
             if (work.getAsBoolean()) {
-                succeeded();
+                outage.over();
             }
             return true;
         } catch (StoreException e) {
-            failed(e);
+            outage.failed(e);
         } catch (RuntimeException | Error e) {
             log.error("Could not publish", e);
         }
@@ -273,17 +274,30 @@ public final class EventPublisher implements AutoCloseable {
         }
     }
 
-    private void failed(StoreException e) {
-        if (!failing) {
-            failing = true;
-            log.warn("Cannot publish events, retrying every {} ms: {}", RETRY_MS, Failures.describe(e));
-        }
-    }
+    /** Of one kind of work. A line in the log when it begins and one when it is over. */
+    private static final class Outage {
 
-    private void succeeded() {
-        if (failing) {
-            failing = false;
-            log.info("Publishing events again");
+        private final String bad;
+        private final String good;
+        private boolean failing;
+
+        Outage(String bad, String good) {
+            this.bad = bad;
+            this.good = good;
+        }
+
+        void failed(StoreException e) {
+            if (!failing) {
+                failing = true;
+                log.warn("{}, retrying every {} ms: {}", bad, RETRY_MS, Failures.describe(e));
+            }
+        }
+
+        void over() {
+            if (failing) {
+                failing = false;
+                log.info(good);
+            }
         }
     }
 

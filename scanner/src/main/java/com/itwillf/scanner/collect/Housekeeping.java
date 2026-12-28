@@ -2,6 +2,7 @@ package com.itwillf.scanner.collect;
 
 import static java.util.Objects.requireNonNull;
 
+import com.itwillf.scanner.detect.Failures;
 import com.itwillf.store.BarStore;
 import com.itwillf.store.Cleanup;
 import java.time.Clock;
@@ -53,7 +54,7 @@ final class Housekeeping implements AutoCloseable {
             work.run();
         } catch (Throwable e) {
             if (!timer.isShutdown()) { // else it was cut off
-                log.warn("Could not {}; trying again next time", what, e);
+                log.warn("Could not {}; trying again next time: {}", what, Failures.describe(e));
             }
         }
     }

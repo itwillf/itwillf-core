@@ -16,6 +16,7 @@ import com.itwillf.store.EventStore;
 import com.itwillf.store.testing.EventSamples;
 import com.itwillf.store.testing.TestDatabase;
 import com.zaxxer.hikari.HikariDataSource;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -77,6 +78,73 @@ class EventPublisherTest {
         // Not the address. Testcontainers and Flyway name it as well, but only in tests.
         assertEquals(List.of(), output.getAll().lines().filter(line -> line.contains("scanner.detect")
                 && line.contains("localhost")).toList());
+    }
+
+    /** As after a failover, when the server that the pool still talks to only answers reads. */
+    @Test
+    void aReadOnlyServerKeepsTheLastState(CapturedOutput output) throws InterruptedException {
+        publisher.begin();
+        publisher.changed(event(A, "ABC", Level.MOVE, Phase.BUILDING, 0));
+        FakeBinance.await("the event", () -> publisher.waiting() == 0);
+        TestDatabase.readOnly(url, true);
+        publisher.changed(event(A, "ABC", Level.MOVE, Phase.OVER, 1));
+        FakeBinance.await("failure", () -> output.getAll().contains("Cannot publish"));
+        Thread.sleep(1_500);
+        assertEquals(1, publisher.waiting());
+
+        TestDatabase.readOnly(url, false);
+
+        FakeBinance.await("the end of the event", () -> stored(A).phase() == Phase.OVER);
+        assertEquals(0, publisher.waiting());
+    }
+
+    @Test
+    void heartbeatsThatArriveDoNotHideThatEventsFail(CapturedOutput output) throws Exception {
+        assertOneLineEach(output, "event", "Cannot publish events", "Publishing events again", () -> {
+            publisher.changed(event(A, "ABC", Level.MOVE, Phase.BUILDING, 0));
+            Thread.sleep(3_000);
+        });
+    }
+
+    @Test
+    void eventsThatArriveDoNotHideThatHeartbeatsFail(CapturedOutput output) throws Exception {
+        assertOneLineEach(output, "scanner_status", "Cannot send heartbeats", "Sending heartbeats again", () -> {
+            for (int i = 0; i < 6; i++) {
+                publisher.changed(event(A, "ABC", Level.MOVE, Phase.BUILDING, i));
+                Thread.sleep(500);
+            }
+        });
+    }
+
+    private interface Doing {
+        void run() throws InterruptedException;
+    }
+
+    /** While this table takes nothing, as if the disk were full, and once it does again. */
+    private void assertOneLineEach(CapturedOutput output, String table, String bad, String good, Doing meanwhile)
+            throws Exception {
+        publisher.close();
+        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), Duration.ofMillis(50));
+        execute("create function refuse() returns trigger language plpgsql as"
+                + " $$ begin raise exception 'made up' using errcode = '53100'; end $$");
+        execute("create trigger refuse before insert on " + table + " execute function refuse()");
+        publisher.start(() -> Optional.of(new ScannerStatus(START, 7, List.of())));
+        publisher.begin();
+        meanwhile.run();
+        assertEquals(1, count(output, bad), output.getAll());
+        assertEquals(0, count(output, "again"), output.getAll());
+
+        execute("drop trigger refuse on " + table);
+
+        FakeBinance.await("good news", () -> count(output, good) == 1);
+        assertEquals(1, count(output, "Cannot"), output.getAll());
+        assertEquals(1, count(output, "again"), output.getAll());
+    }
+
+    private void execute(String sql) throws SQLException {
+        try (var connection = Database.connect(url); var statement = connection.createStatement()) {
+            statement.execute(sql);
+        }
     }
 
     @Test

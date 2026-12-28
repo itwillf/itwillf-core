@@ -28,8 +28,19 @@ class FailuresTest {
         }
     }
 
+    /** A failure of the driver names the host and port. */
+    @Test
+    void describesADatabaseFailureWithoutItsWords() {
+        var cause = new SQLException("Connection to db.internal:5432 refused", "08001");
+
+        assertEquals("SQLException, state 08001", Failures.describe(cause));
+        assertEquals("SQLException, state 08001", Failures.describe(new StoreException(cause)));
+        assertEquals("SQLException, state 08001", Failures.describe(new IllegalStateException(cause)));
+        assertEquals("java.lang.IllegalStateException: a?b", Failures.describe(new IllegalStateException("a\nb")));
+    }
+
     @ParameterizedTest
-    @CsvSource({"08006, true", "57P01, true", "53300, true", "40001, true", ", true",
+    @CsvSource({"08006, true", "57P01, true", "25006, true", "53300, true", "40001, true", ", true",
             "22P05, false", "23505, false", "42703, false"})
     void theStateTellsAnOutageFromARejection(String state, boolean outage) {
         assertEquals(outage, Failures.isOutage(new StoreException(new SQLException("made up", state))));
