@@ -168,7 +168,7 @@ A detection counts only if all of these hold **(tune)**:
 
 ### 7.3 Event strength and the two bars
 
-All detections on a coin feed one event. Its strength is the larger of its price and volume scores, plus half the smaller, plus a bonus when a second exchange confirms the same direction. Each window has its own scaling factor so that short windows, which get many more chances, do not dominate **(tune)**. Strength recorded on the event is the highest reached.
+All detections on a coin feed one event. Its strength is the larger of its price and volume scores, plus half the smaller, plus a bonus when a second exchange confirms the same direction. Each window has its own scaling factor so that short windows, which get many more chances, do not dominate **(tune)**. Strength recorded on the event is the highest reached. An event that opens after a move the other way (section 7.4) takes over its starting price, and only the part of a price change beyond that price counts for its strength.
 
 | Level | Condition | Where | Target volume |
 | --- | --- | --- | --- |

@@ -117,7 +117,7 @@ public final class EventBook {
             }
             if (open == null || open == move) {
                 Map<String, Double> startPrices = move.startPrices(detection.pair(), prices);
-                Detection beyond = CoinEvent.beyondStart(detection, move.pastStartMs(), direction,
+                Detection beyond = CoinEvent.beyondStart(detection, direction,
                         startPrices.get(detection.pair().symbol()), prices);
                 if (beyond.strength() < settings.pageBar()) {
                     return;

@@ -677,12 +677,65 @@ class EventBookTest {
     void aMoveThatBeganBeyondTheStartCountsInFull() {
         pump(8);
         second(14, 96, move(XYZ, 14, -0.13, 26));
-        second(22, 95.5, move(XYZ, 22, -0.09, 18));
-        assertEquals(9, lastEvent().strength(), 1e-9);
+        assertEquals(8, lastEvent().strength(), 1e-9);
 
-        second(24, 95, move(XYZ, 24, -0.1, 11));
+        // From 96, where the price has been since 14.
+        second(24, 90, move(XYZ, 24, 90 / 96.0 - 1, 11));
 
         assertEquals(11, lastEvent().strength());
+    }
+
+    @Test
+    void aWayBackToTheStartNeverCounts() {
+        pump(8);
+        second(14, 96, move(XYZ, 14, -0.13, 26));
+        // Above the start again, so that this window has a way back too, though it began later.
+        second(20, 102);
+
+        second(30, 95, move(XYZ, 30, 95 / 102.0 - 1, 14));
+
+        assertEquals(2, events().size());
+        // 5 of the 7 that it fell from 102.
+        assertEquals(10.2, lastEvent().strength(), 1e-9);
+    }
+
+    @Test
+    void everyPairCountsFromItsOwnStart() {
+        prices.set(XYZ_TRY, ms(0), 200);
+        pump(8);
+        prices.set(XYZ_TRY, ms(14), 196);
+        second(14, 96, move(XYZ, 14, -0.13, 26));
+        assertEquals(8, lastEvent().strength(), 1e-9);
+
+        // 10 of the 16% are beyond the 200 at which this pair started.
+        prices.set(XYZ_TRY, ms(16), 180);
+        second(16, move(XYZ_TRY, 16, -0.16, 32));
+
+        assertEquals(2, events().size());
+        assertEquals(20, lastEvent().strength(), 1e-9);
+        assertEquals("XYZUSDT", last().memory().leadSymbol());
+    }
+
+    @Test
+    void theStartOfANewLeadCounts() {
+        prices.liquid.remove("XYZ");
+        prices.set(XYZ_BTC, ms(0), 200);
+        prices.set(XYZ_BTC, ms(10), 220);
+        second(10, 110, from(200, move(XYZ_BTC, 10, 0.1, 8)));
+        prices.set(XYZ_BTC, ms(14), 192);
+        second(14, 96, move(XYZ_BTC, 14, -0.13, 26));
+        assertEquals(2, events().size());
+        assertEquals("XYZBTC", last().memory().leadSymbol());
+        assertEquals(8, lastEvent().strength(), 1e-9);
+
+        prices.liquid.put("XYZ", XYZ);
+        second(16, 90, move(XYZ, 16, -0.16, 32));
+        assertEquals("XYZUSDT", last().memory().leadSymbol());
+        assertEquals(-10, lastEvent().priceChangePct(), 1e-9);
+        assertEquals(20, lastEvent().strength(), 1e-9);
+
+        second(18, 88, move(XYZ, 18, -0.16, 32));
+        assertEquals(24, lastEvent().strength(), 1e-9);
     }
 
     @Test
@@ -1081,7 +1134,7 @@ class EventBookTest {
             return new Detection[] {move(XYZ, s, 0.05, s == 40 ? 13 : 8)};
         }
         if (s == 1_000 || s == 1_005) {
-            return new Detection[] {move(XYZ, s, -0.1, 9)};
+            return new Detection[] {move(XYZ, s, -0.017, 9)};
         }
         return new Detection[0];
     }

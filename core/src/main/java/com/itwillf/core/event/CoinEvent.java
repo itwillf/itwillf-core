@@ -116,15 +116,14 @@ final class CoinEvent {
     }
 
     /**
-     * A window that began before an event of this start and direction also has the way back to the
-     * start, which is the end of the move before. Only what is beyond the start counts.
+     * A window may also have the way back to this start price, such as the end of the move before.
+     * Only what is beyond the start counts, which is all of a move that began there.
      */
-    static Detection beyondStart(Detection detection, long startMs, Direction direction,
-                                 double startPrice, Prices prices) {
-        long windowStartMs = detection.atMs() - detection.windowSeconds() * 1_000L;
+    static Detection beyondStart(Detection detection, Direction direction, double startPrice,
+                                 Prices prices) {
         int side = direction == Direction.DOWN ? -1 : 1;
         double whole = side * detection.change();
-        if (windowStartMs >= startMs || !(whole > 0)) {
+        if (!(whole > 0)) {
             return detection;
         }
         double beyond = side * (prices.priceAt(detection.pair(), detection.atMs()) / startPrice - 1);
@@ -134,7 +133,7 @@ final class CoinEvent {
 
     /** What of a detection counts for this event. */
     Detection counted(Detection detection, Prices prices) {
-        return !afterOpposite ? detection : beyondStart(detection, startMs, direction(),
+        return !afterOpposite ? detection : beyondStart(detection, direction(),
                 startPrices(detection.pair(), prices).get(detection.pair().symbol()), prices);
     }
 

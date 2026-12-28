@@ -37,8 +37,9 @@ import org.junit.jupiter.api.Test;
  * <p>The detector works out as little as it can. {@code detections.txt} has what it found when it
  * still worked out everything every time (commit ddd8fb4), so what has become faster must still find
  * the same. It was recorded again when a price that hardly moved stopped lending a volume the moves
- * of others: as many detections in every minute, some of them weaker. After a deliberate change of what counts as unusual, copy {@code build/detections.txt}
- * there; after any other change, a difference is a mistake.
+ * of others: as many detections in every minute, some of them weaker. After a deliberate change of
+ * what counts as unusual, copy {@code build/detections.txt} there; after any other change, a
+ * difference is a mistake.
  */
 class DetectorFuzzTest {
 
