@@ -2,14 +2,17 @@ package com.itwillf.adapters.binance;
 
 import static java.util.Objects.requireNonNull;
 
+import com.itwillf.core.market.Candles;
 import com.itwillf.core.market.ExchangeAdapter;
 import com.itwillf.core.market.Instrument;
 import com.itwillf.core.market.MarketListener;
+import java.io.IOException;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -59,7 +62,7 @@ public final class BinanceAdapter implements ExchangeAdapter {
         workers = new ThreadPoolExecutor(0, Integer.MAX_VALUE, 60, TimeUnit.SECONDS,
                 new SynchronousQueue<>(), daemons("binance"), new ThreadPoolExecutor.DiscardPolicy());
         streams = HttpClient.newBuilder().executor(workers).build();
-        rest = new BinanceRest(settings.rest());
+        rest = new BinanceRest(settings.rest(), settings.weightPerMinute());
         distribution = new PairSlots(settings.pairsPerConnection());
         firstList = new Backoff(settings.backoffMin(), settings.backoffMax());
     }
@@ -86,6 +89,16 @@ public final class BinanceAdapter implements ExchangeAdapter {
         }
         this.listener = listener;
         workers.execute(this::refresh);
+    }
+
+    @Override
+    public Candles candles(Instrument pair, long fromMs, long toMs) throws IOException, InterruptedException {
+        return rest.candles(pair, fromMs, toMs);
+    }
+
+    @Override
+    public OptionalLong firstTradedMs(Instrument pair) throws IOException, InterruptedException {
+        return rest.firstTradedMs(pair);
     }
 
     private void refresh() {

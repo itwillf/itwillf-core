@@ -73,7 +73,7 @@ class BinanceAdapterTest {
     private void start(MarketListener to) {
         adapter = new BinanceAdapter(new BinanceSettings(binance.settings().rest(), stream, pairsPerConnection,
                 refresh, rotateAfter, overlap, silence, quiet, answer, backoffMin, backoffMax,
-                messageInterval));
+                messageInterval, binance.settings().weightPerMinute()));
         adapter.start(to);
     }
 
