@@ -216,7 +216,7 @@ final class EventFeed implements SmartLifecycle {
                     if (listenFailure != null && !listenReported) {
                         listenReported = true;
                         log.warn("Cannot listen for changes, reading every second instead: {}",
-                                StoreException.describe(listenFailure));
+                                StoreException.describe(listenFailure), StoreException.traceOf(listenFailure));
                     }
                 } catch (Throwable e) {
                     if (changes != listener) {
@@ -225,7 +225,7 @@ final class EventFeed implements SmartLifecycle {
                     if (!readFailing) {
                         readFailing = true;
                         log.warn("Cannot follow the database, retrying every second: {}",
-                                StoreException.describe(e));
+                                StoreException.describe(e), StoreException.traceOf(e));
                     }
                 }
                 if (listenFailure == null && listenReported) {

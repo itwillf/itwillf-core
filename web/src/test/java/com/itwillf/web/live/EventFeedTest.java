@@ -362,6 +362,7 @@ class EventFeedTest {
         failure.set(new AssertionError("broken read"));
         await().atMost(Duration.ofSeconds(3))
                 .until(() -> output.getAll().contains("Cannot follow the database"));
+        assertThat(output.getAll()).contains("at com.itwillf.web.live.EventFeedTest.survivesAnErrorWhileReading(");
 
         failure.set(null);
         publish(1);

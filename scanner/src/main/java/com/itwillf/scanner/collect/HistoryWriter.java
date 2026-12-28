@@ -89,7 +89,7 @@ final class HistoryWriter implements AutoCloseable {
                     if (!failing) {
                         failing = true;
                         log.warn("Cannot store price history, retrying every {} ms: {}",
-                                retryDelay.toMillis(), Failures.describe(e));
+                                retryDelay.toMillis(), Failures.describe(e), StoreException.traceOf(e));
                     }
                     pause();
                 } catch (RuntimeException e) {

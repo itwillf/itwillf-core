@@ -108,6 +108,19 @@ class HistoryWriterTest {
     }
 
     @Test
+    void anErrorIsLoggedWithItsTrace(CapturedOutput output) {
+        DataSource broken = (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
+                    throw new AssertionError("made up by the test");
+                });
+        try (var writer = new HistoryWriter(new BarStore(broken), RETRY_DELAY)) {
+            writer.add(block(0));
+            FakeBinance.await("failure", () -> output.getAll().contains("Cannot store"));
+            FakeBinance.await("trace", () -> output.getAll().contains("at com.itwillf.store.BarStore.put("));
+        }
+    }
+
+    @Test
     void closingWritesWhatIsLeft() {
         var writer = new HistoryWriter(store, RETRY_DELAY);
         IntStream.range(0, 20).forEach(minute -> writer.add(block(minute)));

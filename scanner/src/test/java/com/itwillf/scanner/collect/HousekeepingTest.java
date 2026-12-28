@@ -66,7 +66,7 @@ class HousekeepingTest {
     }
 
     @Test
-    void deletesEvenIfTheRollUpFails() throws SQLException {
+    void deletesEvenIfTheRollUpFails(CapturedOutput output) throws SQLException {
         put(OLD);
         put(RECENT);
         execute("update bar_chunk set body = '\\x0102'");
@@ -74,6 +74,7 @@ class HousekeepingTest {
         housekeeping.run();
 
         assertEquals("[2026-12-25T09:30:00Z]", starts());
+        assertTrue(output.getAll().contains("at com.itwillf.store.BarStore.rollUp("), output.getAll());
     }
 
     @Test
