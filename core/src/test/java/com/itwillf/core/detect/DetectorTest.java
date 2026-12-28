@@ -448,6 +448,21 @@ class DetectorTest {
     }
 
     @Test
+    void aFallOfTheWholeMarketIsSeenEvenIfMostCoinsRunBehind() {
+        for (int behind = 1; behind <= 5; behind++) {
+            TradingFloor slow = new TradingFloor();
+            IntStream.rangeClosed(1, 40).forEach(i -> slow.connections.put(coin(i), 1));
+            slow.open();
+            slow.lag.put(1, behind);
+            slow.run(60);
+
+            slow.trading.pairs().forEach(pair -> slow.trading.move(pair, -0.05, 1));
+
+            assertEquals(Set.of(BTC, ETH), pairs(onThePage(slow.run(400))), behind + " s behind");
+        }
+    }
+
+    @Test
     void aDeadConnectionDoesNotCountInTheMarket() {
         // More than half of the coins.
         IntStream.rangeClosed(1, 40).filter(i -> i != 7)

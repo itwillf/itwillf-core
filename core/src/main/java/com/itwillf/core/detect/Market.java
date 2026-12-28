@@ -10,8 +10,13 @@ import java.util.List;
  */
 final class Market {
 
-    /** How many seconds a coin may be behind and still count. */
+    /** How many seconds something that a pair is compared with may be behind it. */
     static final int MAX_BEHIND = 5;
+    /**
+     * The same for a coin in the medians. Must be less than the time a detection takes to be
+     * confirmed: if most coins lag by longer, a fall of the whole market looks like one of each coin.
+     */
+    private static final int MAX_COIN_BEHIND = 1;
     /** Fewer coins say nothing about the market. */
     private static final int MIN_COINS = 5;
     private static final int KEPT = 60;
@@ -98,7 +103,7 @@ final class Market {
             int volumeCount = 0;
             for (WatchedPair coin : coins) {
                 long last = coin.seconds.last();
-                if (second - last > MAX_BEHIND) {
+                if (second - last > MAX_COIN_BEHIND) {
                     continue;
                 }
                 double change = coin.change(window, last);
