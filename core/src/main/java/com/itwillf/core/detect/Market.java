@@ -6,17 +6,16 @@ import java.util.List;
 /**
  * What the liquid coins do together: the median of their changes and volumes in each window, and
  * how far apart they are. Kept for a minute, so that a connection that runs behind is compared with
- * the market of its own time.
+ * the market of its own time, which its own coins complete.
  */
 final class Market {
 
-    /** How many seconds something that a pair is compared with may be behind it. */
-    static final int MAX_BEHIND = 5;
     /**
-     * The same for a coin in the medians. Must be less than the time a detection takes to be
-     * confirmed: if most coins lag by longer, a fall of the whole market looks like one of each coin.
+     * How many seconds something that a pair is compared with may be behind it. Must be less than
+     * the time a detection takes to be confirmed: if it lags by longer, a move of both looks like
+     * one of the pair alone.
      */
-    private static final int MAX_COIN_BEHIND = 1;
+    static final int MAX_BEHIND = 1;
     /** Fewer coins say nothing about the market. */
     private static final int MIN_COINS = 5;
     private static final int KEPT = 60;
@@ -48,7 +47,10 @@ final class Market {
         }
     }
 
-    /** By window. All 0 with fewer than 5 coins. */
+    /**
+     * By window. All 0 if the group has fewer than 5 coins. NaN if it has more, but fewer than 5
+     * of them are known at that second: then nobody can tell what the market did.
+     */
     static final class Group {
         final double[] change;
         final double[] changeSpread;
@@ -74,57 +76,54 @@ final class Market {
         }
     }
 
-    /** Does nothing if a connection got to this second before. */
+    /** Another connection has delivered this second. Counts what is known of it by now. */
     void closed(long second) {
-        if (second <= newest) {
+        newest = Math.max(newest, second);
+        if (second <= newest - KEPT) {
             return;
         }
-        newest = second;
         Moment moment = moments[slot(second)];
         moment.second = second;
         measure(crypto, moment.crypto, second);
         measure(stocks, moment.stocks, second);
     }
 
-    /** The latest one until this second. Null if there is none within 5 s. */
+    /** Null if it is no longer kept. */
     Moment at(long second) {
-        for (long earlier = second; earlier >= second - MAX_BEHIND; earlier--) {
-            Moment moment = moments[slot(earlier)];
-            if (moment.second == earlier) {
-                return moment;
-            }
-        }
-        return null;
+        Moment moment = moments[slot(second)];
+        return moment.second == second ? moment : null;
     }
 
     private void measure(List<WatchedPair> coins, Group group, long second) {
+        double tooFew = coins.size() < MIN_COINS ? 0 : Double.NaN;
         for (int window = 0; window < windows; window++) {
             int changeCount = 0;
             int volumeCount = 0;
             for (WatchedPair coin : coins) {
-                long last = coin.seconds.last();
-                if (second - last > MAX_COIN_BEHIND) {
+                // A faster connection may be ahead of this second already.
+                long latest = Math.min(second, coin.seconds.last());
+                if (second - latest > MAX_BEHIND) {
                     continue;
                 }
-                double change = coin.change(window, last);
+                double change = coin.change(window, latest);
                 if (Double.isNaN(change)) {
                     continue;
                 }
                 changes[changeCount++] = change;
-                double multiple = coin.multiple(window, last);
+                double multiple = coin.multiple(window, latest);
                 if (!Double.isNaN(multiple)) {
                     volumes[volumeCount++] = coin.volumeDeviation(window, multiple);
                 }
             }
-            group.change[window] = median(changes, changeCount);
-            group.changeSpread[window] = spread(changes, changeCount, group.change[window]);
-            group.volume[window] = median(volumes, volumeCount);
-            group.volumeSpread[window] = spread(volumes, volumeCount, group.volume[window]);
+            group.change[window] = median(changes, changeCount, tooFew);
+            group.changeSpread[window] = spread(changes, changeCount, group.change[window], tooFew);
+            group.volume[window] = median(volumes, volumeCount, tooFew);
+            group.volumeSpread[window] = spread(volumes, volumeCount, group.volume[window], tooFew);
         }
     }
 
-    private static double median(double[] values, int count) {
-        return count < MIN_COINS ? 0 : medianOf(values, count);
+    private static double median(double[] values, int count, double tooFew) {
+        return count < MIN_COINS ? tooFew : medianOf(values, count);
     }
 
     /** Of the first {@code count} values, at least one. Sorts them. */
@@ -134,11 +133,11 @@ final class Market {
     }
 
     /** Overwrites the values. */
-    private static double spread(double[] values, int count, double median) {
+    private static double spread(double[] values, int count, double median, double tooFew) {
         for (int i = 0; i < count; i++) {
             values[i] = Math.abs(values[i] - median);
         }
-        return DEVIATION_FACTOR * median(values, count);
+        return DEVIATION_FACTOR * median(values, count, tooFew);
     }
 
     private static int slot(long second) {

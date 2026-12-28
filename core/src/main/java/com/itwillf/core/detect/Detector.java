@@ -7,15 +7,12 @@ import com.itwillf.core.market.BarChunk;
 import com.itwillf.core.market.ClosedSecond;
 import com.itwillf.core.market.Instrument;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
-import java.util.function.ToDoubleFunction;
 
 /**
  * Finds the pairs of one exchange that move or trade unusually, compared with their own past day
@@ -42,7 +39,7 @@ public final class Detector {
     private final Map<Integer, Connection> connections = new HashMap<>();
     /** Whose normals are to be worked out before anything else. */
     private final List<WatchedPair> justReady = new ArrayList<>();
-    private final Normal[] typical;
+    private final CoinSurvey survey;
     private int created;
     private long nextMinuteMs = Long.MIN_VALUE;
 
@@ -57,7 +54,7 @@ public final class Detector {
         rates = new UsdRates(coins.dollars());
         market = new Market(windows.length);
         prices = new DollarPrices(pairs, rates);
-        typical = new Normal[windows.length];
+        survey = new CoinSurvey(settings, pairs, rates, market, prices);
     }
 
     public void history(BarChunk chunk) {
@@ -97,7 +94,9 @@ public final class Detector {
             add(pair, closed, second, endMs);
         }
         refreshNormals(watched, endMs);
-        market.closed(second);
+        if (watched.length > 0) {
+            market.closed(second);
+        }
 
         List<Detection> detections = new ArrayList<>();
         for (WatchedPair pair : watched) {
@@ -143,6 +142,10 @@ public final class Detector {
             bar = Bar.NONE;
         }
         if (pair.add(second, bar)) {
+            if (pair.connection == WatchedPair.NOWHERE) {
+                // The market should not go on without its coins until the next minute.
+                nextMinuteMs = Long.MIN_VALUE;
+            }
             pair.connection = closed.connection();
             if (bar != null && bar.trades() > 0) {
                 rates.price(pair.pair, bar.close(), endMs);
@@ -156,95 +159,20 @@ public final class Detector {
         if (!justReady.isEmpty()) {
             // All of them, whatever their connection, since the market is made of them.
             justReady.forEach(pair -> pair.refresh(nowMs));
-            justReady.forEach(pair -> pair.blend(typical, nowMs));
+            justReady.forEach(pair -> pair.blend(survey.typical(), nowMs));
             justReady.clear();
             nextMinuteMs = Long.MIN_VALUE;
         }
         for (WatchedPair pair : watched) {
             if (pair.isRefreshDue(nowMs)) {
                 pair.refresh(nowMs);
-                pair.blend(typical, nowMs);
+                pair.blend(survey.typical(), nowMs);
             }
         }
         if (nowMs >= nextMinuteMs) {
             nextMinuteMs = (Math.floorDiv(nowMs, MINUTE_MS) + 1) * MINUTE_MS;
-            pairs.values().removeIf(pair -> pair.isForgotten(nowMs));
-            Collection<WatchedPair> liquid = findCoins();
-            findTypical(liquid, nowMs);
+            survey.run(nowMs);
         }
-    }
-
-    /** Which pairs give the rates, which are liquid, and which make up the market. */
-    private Collection<WatchedPair> findCoins() {
-        Map<Instrument, Double> volumes = new HashMap<>();
-        for (WatchedPair pair : pairs.values()) {
-            if (pair.connection != WatchedPair.NOWHERE) {
-                volumes.put(pair.pair, pair.dayVolume());
-            }
-        }
-        rates.choose(volumes);
-
-        Map<String, Set<Instrument>> byCoin = new HashMap<>();
-        Map<String, WatchedPair> liquid = new HashMap<>();
-        for (Instrument instrument : volumes.keySet()) {
-            WatchedPair pair = pairs.get(instrument);
-            Instrument source = rates.source(instrument.quote());
-            pair.rateSource = source == null ? null : pairs.get(source);
-            pair.coin = rates.isInverseSource(instrument)
-                    ? instrument.base() + "/" + instrument.quote() : instrument.base();
-            byCoin.computeIfAbsent(pair.coin, coin -> new HashSet<>()).add(instrument);
-            if (pair.dollarPair && pair.dayVolume() >= settings.minDayVolumeUsd()) {
-                liquid.merge(pair.coin, pair, Detector::larger);
-            }
-        }
-        List<WatchedPair> crypto = new ArrayList<>();
-        List<WatchedPair> stocks = new ArrayList<>();
-        for (WatchedPair pair : liquid.values()) {
-            if (pair.reference instanceof Reference.CryptoMarket) {
-                crypto.add(pair);
-            } else if (pair.reference instanceof Reference.Stocks) {
-                stocks.add(pair);
-            }
-        }
-        market.coins(crypto, stocks);
-        prices.coins(byCoin, liquid, crypto);
-        return liquid.values();
-    }
-
-    /** Equal volumes are told apart by symbol, so that the choice does not change by chance. */
-    private static WatchedPair larger(WatchedPair one, WatchedPair other) {
-        int order = Double.compare(one.dayVolume(), other.dayVolume());
-        if (order == 0) {
-            order = other.pair.symbol().compareTo(one.pair.symbol());
-        }
-        return order > 0 ? one : other;
-    }
-
-    /** The median of each number over the liquid coins that have a day of their own. */
-    private void findTypical(Collection<WatchedPair> liquid, long nowMs) {
-        for (int i = 0; i < windows.length; i++) {
-            List<Normal> normals = new ArrayList<>(liquid.size());
-            for (WatchedPair pair : liquid) {
-                Normal normal = pair.ownNormal(i, nowMs);
-                if (normal != null) {
-                    normals.add(normal);
-                }
-            }
-            typical[i] = normals.isEmpty() ? null : new Normal(
-                    median(normals, Normal::priceSpread),
-                    Double.NaN,
-                    median(normals, Normal::typicalLog),
-                    median(normals, Normal::volumeSpread));
-        }
-        for (WatchedPair pair : pairs.values()) {
-            if (pair.needsTypical(nowMs)) {
-                pair.blend(typical, nowMs);
-            }
-        }
-    }
-
-    private static double median(List<Normal> normals, ToDoubleFunction<Normal> number) {
-        return Market.medianOf(normals.stream().mapToDouble(number).toArray(), normals.size());
     }
 
     // Every second
@@ -406,6 +334,7 @@ public final class Detector {
             deviation -= group.volume[i];
             spread = Math.max(spread, group.volumeSpread[i]);
         }
-        return Math.max(0, deviation / spread);
+        // 0 if nobody can tell what the market did.
+        return deviation > 0 ? deviation / spread : 0;
     }
 }

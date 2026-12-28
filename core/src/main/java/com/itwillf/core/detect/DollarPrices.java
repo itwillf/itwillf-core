@@ -120,7 +120,7 @@ final class DollarPrices implements Prices {
         if (source == null) {
             return Double.NaN;
         }
-        // The connection of the source may be a little behind.
+        // A rate from before a move would make a move of the pair out of it.
         long latest = Math.min(second, source.seconds.last());
         double price = second - latest > Market.MAX_BEHIND
                 ? Double.NaN : source.seconds.price(latest);

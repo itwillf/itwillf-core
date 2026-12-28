@@ -11,7 +11,9 @@ import java.util.List;
  * @param minWindowTrades   and in how many trades
  * @param minVolumeMultiple how many times the usual volume a volume detection needs
  * @param volumeFloor       the least spread that a volume score is divided by
- * @param confirmSeconds    how much later a detection must still be true; 0 turns this off
+ * @param confirmSeconds    how much later a detection must still be true; 0 turns this off. Less
+ *                          than 2 is only for replay from a single connection: live ones are up to
+ *                          a second apart, which looks like a move until the later one catches up
  * @param pageBar           the strength from which an event is on the page
  * @param alertBar          the strength from which it is an alert
  */

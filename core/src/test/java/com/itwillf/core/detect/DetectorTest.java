@@ -145,6 +145,19 @@ class DetectorTest {
     }
 
     @Test
+    void strayPrintAtTheUsualVolume() {
+        floor.open();
+        for (double change : new double[] {0.1, -0.1}) {
+            for (int silence : new int[] {0, 1, 5, 30, 400}) {
+                trading.print(COIN, change);
+                trading.silent(COIN, silence + 1);
+
+                assertEquals(List.of(), floor.run(800), silence + " s");
+            }
+        }
+    }
+
+    @Test
     void jumpAcrossAGap() {
         floor.open();
         for (int silence : new int[] {0, 20}) {
@@ -463,6 +476,91 @@ class DetectorTest {
     }
 
     @Test
+    void aRateThatRunsBehindIsNotAMove() {
+        Instrument inBtc = pair("XYZ", "BTC");
+        for (int behind = 1; behind <= 6; behind++) {
+            for (Instrument late : List.of(BTC, inBtc)) {
+                TradingFloor slow = new TradingFloor();
+                slow.trading.add(inBtc, 0.001, 5 * VOLUME / 50_000);
+                slow.connections.put(late, 1);
+                openWithLag(slow, behind);
+
+                // It does not move in dollars.
+                slow.trading.move(BTC, 0.05, 1);
+                slow.trading.move(inBtc, 1 / 1.05 - 1, 1);
+
+                assertEquals(Set.of(BTC), pairs(onThePage(slow.run(400))),
+                        late.symbol() + " " + behind + " s behind");
+            }
+        }
+    }
+
+    @Test
+    void aTrackerWhoseCoinRunsBehindDoesNotBreakAway() {
+        for (int behind = 1; behind <= 6; behind++) {
+            for (Instrument late : List.of(BTC, WBTC)) {
+                TradingFloor slow = new TradingFloor();
+                slow.trading.add(WBTC, 50_000, 5 * VOLUME);
+                slow.connections.put(late, 1);
+                openWithLag(slow, behind);
+
+                slow.trading.move(BTC, -0.03, 1);
+                slow.trading.move(WBTC, -0.03, 1);
+
+                assertEquals(Set.of(BTC), pairs(slow.run(400)),
+                        late.symbol() + " " + behind + " s behind");
+            }
+        }
+    }
+
+    @Test
+    void stocksThatAllRunBehindAreComparedWithEachOther() {
+        for (int behind = 1; behind <= 6; behind++) {
+            TradingFloor slow = new TradingFloor();
+            IntStream.rangeClosed(1, 8).forEach(i -> {
+                slow.trading.add(stock(i), 100, 5 * VOLUME);
+                slow.connections.put(stock(i), 1);
+            });
+            openWithLag(slow, behind);
+
+            IntStream.rangeClosed(1, 8).forEach(i -> {
+                slow.trading.move(stock(i), 0.03, 60);
+                slow.trading.volume(stock(i), 10, 60);
+            });
+            assertEquals(List.of(), onThePage(slow.run(400)), behind + " s behind");
+
+            slow.trading.move(stock(3), 0.05, 30);
+            assertEquals(Set.of(stock(3)), pairs(onThePage(slow.run(60))), behind + " s behind");
+        }
+    }
+
+    @Test
+    void aFewFreshCoinsAreNotTheMarket() {
+        for (int behind = 1; behind <= 6; behind++) {
+            TradingFloor slow = new TradingFloor();
+            IntStream.rangeClosed(1, 57).forEach(i -> slow.connections.put(coin(i), 1));
+            openWithLag(slow, behind);
+
+            slow.trading.pairs().forEach(pair -> slow.trading.move(pair, -0.05, 30));
+            assertEquals(Set.of(BTC, ETH), pairs(onThePage(slow.run(400))), behind + " s behind");
+
+            slow.trading.move(COIN, 0.05, 1);
+            assertEquals(Set.of(COIN), pairs(onThePage(slow.run(30))), behind + " s behind");
+        }
+    }
+
+    @Test
+    void theMarketIsWholeAsSoonAsEveryConnectionHasDelivered() {
+        IntStream.rangeClosed(4, 60).forEach(i -> floor.connections.put(coin(i), i % 3));
+        trading.history(trading.pairs(), 24 * 60 + 15).forEach(floor.detector::history);
+        floor.ready(trading.pairs());
+
+        floor.run(1);
+
+        assertEquals(60, floor.detector.prices().cryptoMarket().size());
+    }
+
+    @Test
     void aDeadConnectionDoesNotCountInTheMarket() {
         // More than half of the coins.
         IntStream.rangeClosed(1, 40).filter(i -> i != 7)
@@ -539,6 +637,12 @@ class DetectorTest {
         assertTrue(prices.liquid().keySet().containsAll(Set.of("BTC", "WBTC", "EUR", "S1B")));
         assertEquals(IntStream.rangeClosed(1, 60).mapToObj(i -> "C" + i)
                 .collect(Collectors.toSet()), prices.cryptoMarket());
+    }
+
+    private static void openWithLag(TradingFloor floor, int secondsBehind) {
+        floor.open();
+        floor.lag.put(1, secondsBehind);
+        floor.run(60);
     }
 
     private static Instrument stock(int number) {
