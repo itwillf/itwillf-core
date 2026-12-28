@@ -360,7 +360,7 @@ final class CoinEvent {
         return new EventMemory(lead.symbol(), startPrices, lead.peakPrice(), lead.peakVolume(),
                 lead.extremeMs(), lastDetectionMs,
                 isInterrupted() ? knownMs : EventMemory.NOT_INTERRUPTED, market.atStart(),
-                lead.buyVolume(), lead.totalVolume(), lead.phase(), lead.pastStartMs(),
+                lead.buyVolume(), lead.totalVolume(), lead.pastStartMs(),
                 lead.highest(), lead.lowest());
     }
 }

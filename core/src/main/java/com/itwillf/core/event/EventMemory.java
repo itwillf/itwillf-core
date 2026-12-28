@@ -21,8 +21,6 @@ import java.util.Map;
  *                           ETH, by coin
  * @param buyVolume          what takers bought since the start
  * @param totalVolume        what was traded since the start
- * @param phase              the phase of an event that is over as if it were not; otherwise the
- *                           event's own
  * @param pastStartMs        since when the price is on the other side of the start; {@link
  *                           #NOT_PAST_START} if it is not
  * @param highest            null once the event goes by price
@@ -31,7 +29,7 @@ import java.util.Map;
 public record EventMemory(String leadSymbol, Map<String, Double> startPrices, double peakPrice,
                           double peakVolume, long lastExtremeMs, long lastDetectionMs,
                           long interruptedSinceMs, Map<String, Double> marketAtStart,
-                          double buyVolume, double totalVolume, Phase phase, long pastStartMs,
+                          double buyVolume, double totalVolume, long pastStartMs,
                           Extreme highest, Extreme lowest) {
 
     public static final long NOT_INTERRUPTED = -1;
@@ -39,7 +37,6 @@ public record EventMemory(String leadSymbol, Map<String, Double> startPrices, do
 
     public EventMemory {
         requireNonNull(leadSymbol, "leadSymbol");
-        requireNonNull(phase, "phase");
         startPrices = Map.copyOf(requireNonNull(startPrices, "startPrices"));
         marketAtStart = Map.copyOf(requireNonNull(marketAtStart, "marketAtStart"));
         Numbers.requireFinite(peakPrice, "peakPrice");

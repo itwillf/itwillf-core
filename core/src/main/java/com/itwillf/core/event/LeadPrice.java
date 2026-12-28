@@ -67,7 +67,6 @@ final class LeadPrice {
         symbol = memory.leadSymbol();
         direction = event.direction();
         windowSeconds = event.windowSeconds();
-        phase = memory.phase();
         startPrice = memory.startPrices().get(symbol);
         price = startPrice * (1 + event.priceChangePct() / 100);
         readMs = event.updatedAt().toEpochMilli();
@@ -77,6 +76,15 @@ final class LeadPrice {
         pastStartMs = memory.pastStartMs();
         highest = memory.highest();
         lowest = memory.lowest();
+        phase = event.phase();
+        if (phase == Phase.OVER) {
+            // It may have faded since its end, which nobody recorded.
+            phase = Phase.FADING;
+            if (direction == Direction.NONE) {
+                highest = mostlyLost(highest);
+                lowest = mostlyLost(lowest);
+            }
+        }
         buyVolume = memory.buyVolume();
         totalVolume = memory.totalVolume();
     }
@@ -154,7 +162,11 @@ final class LeadPrice {
             return new Extreme(known, ms, false);
         }
         return !extreme.isMostlyLost() && isMostlyLost(extreme.price(), known, side)
-                ? new Extreme(extreme.price(), extreme.atMs(), true) : extreme;
+                ? mostlyLost(extreme) : extreme;
+    }
+
+    private static Extreme mostlyLost(Extreme extreme) {
+        return new Extreme(extreme.price(), extreme.atMs(), true);
     }
 
     private boolean isMostlyLost(double peak, double known, Direction side) {

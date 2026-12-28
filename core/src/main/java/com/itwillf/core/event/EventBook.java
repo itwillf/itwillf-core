@@ -29,7 +29,7 @@ public final class EventBook {
     private final DetectionSettings settings;
     private final Supplier<UUID> ids;
     private final AlertBar alertBar;
-    /** Open ones, and those that were over not long ago. Oldest first. */
+    /** Open ones, and those that were over not long ago. The last to open or reopen is last. */
     private final List<CoinEvent> events = new ArrayList<>();
     /** The latest second of any connection. */
     private long nowMs = Long.MIN_VALUE;
@@ -44,7 +44,8 @@ public final class EventBook {
     /** Open events, and those that ended within the past hour, whose alerts count for the bar. */
     public void resume(List<TrackedEvent> recent) {
         recent.stream()
-                .sorted(Comparator.comparing((TrackedEvent stored) -> stored.event().detectedAt()))
+                .sorted(Comparator.comparing((TrackedEvent stored) -> stored.event().endedAt(),
+                        Comparator.nullsLast(Comparator.naturalOrder())))
                 .forEach(this::resume);
     }
 
@@ -131,6 +132,8 @@ public final class EventBook {
         } else if (opens) {
             CoinEvent again = latest(coin, event -> isMoreOf(event, detection, direction));
             if (again != null) {
+                events.remove(again);
+                events.add(again);
                 again.reopen(detection, nowMs, prices);
                 promote(again, detection, prices);
             } else if (detection.startPrice() > 0) {

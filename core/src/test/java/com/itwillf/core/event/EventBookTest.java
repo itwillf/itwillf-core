@@ -391,7 +391,7 @@ class EventBookTest {
                 List.of(new Venue("binance", "OLDUSDT", 1, null, "u")), null, "u", null, false);
         return new TrackedEvent(event, new EventMemory("OLDUSDT", Map.of("OLDUSDT", 1.0), 1, 0,
                 ms(alerted), ms(alerted), EventMemory.NOT_INTERRUPTED, Map.of(), 0, 0,
-                Phase.PEAKING, EventMemory.NOT_PAST_START, null, null));
+                EventMemory.NOT_PAST_START, null, null));
     }
 
     // Rule 5
@@ -1121,6 +1121,84 @@ class EventBookTest {
         assertNull(lastEvent().endedAt());
         assertEquals(Phase.FADING, lastEvent().phase());
         assertEquals(Level.MOVE, lastEvent().level());
+    }
+
+    @Test
+    void anEventThatFadedAfterItsEndIsNoAlertAfterARestart() {
+        pump(8);
+        pass(10, 310);
+        assertEquals(EndReason.QUIET, lastEvent().endReason());
+        second(320, 105);
+        second(330, 109);
+        prices.unknown(XYZ, ms(300), ms(390));
+        restart();
+
+        second(400, move(XYZ, 400, 0.04, 13));
+        assertNull(lastEvent().endedAt());
+        assertEquals(Phase.FADING, lastEvent().phase());
+        assertEquals(Level.MOVE, lastEvent().level());
+
+        second(401, 111, move(XYZ, 401, 0.04, 13));
+        assertEquals(Phase.BUILDING, lastEvent().phase());
+        assertEquals(Level.ALERT, lastEvent().level());
+    }
+
+    @Test
+    void aVolumeEventThatEndedBeforeARestartFadesWhenItTurns() {
+        second(9, 110);
+        second(10, busy(XYZ, 10, 8));
+        pass(10, 310);
+        assertEquals(EndReason.QUIET, lastEvent().endReason());
+        second(320, 105);
+        second(330, 109);
+        prices.unknown(XYZ, ms(300), ms(390));
+        restart();
+
+        second(400, detection(XYZ, 400, 10, 0.04, true, true, 13));
+
+        assertEquals(1, events().size());
+        assertEquals(Direction.UP, lastEvent().direction());
+        assertEquals(Phase.FADING, lastEvent().phase());
+        assertEquals(Level.MOVE, lastEvent().level());
+    }
+
+    /** A volume event that is over, then a rise that is over, then the first one again. */
+    private void reopenTheOlderOfTwo(double price, double change) {
+        busyEvent();
+        pass(10, 310);
+        second(400, 113, from(110, move(XYZ, 400, 0.03, 8)));
+        pass(400, 700);
+        assertEquals(2, events().size());
+        second(800, price, busy(XYZ, 800, 8));
+        second(810, move(XYZ, 810, change, 8));
+        pass(810, 1_110);
+        assertEquals(2, events().size());
+        assertEquals(new UUID(0, 1), lastEvent().id());
+        assertEquals(EndReason.QUIET, lastEvent().endReason());
+    }
+
+    @Test
+    void theMoveThatEndedLastDecidesAfterARestart() {
+        reopenTheOlderOfTwo(95, -0.05);
+        assertEquals(Direction.DOWN, lastEvent().direction());
+        restart();
+
+        second(1_200, 94, move(XYZ, 1_200, -0.02, 8));
+
+        assertEquals(2, events().size());
+        assertEquals(new UUID(0, 1), lastEvent().id());
+        assertNull(lastEvent().endedAt());
+    }
+
+    @Test
+    void anEventThatReopensIsTheNewest() {
+        reopenTheOlderOfTwo(112, 0.02);
+        assertEquals(Direction.UP, lastEvent().direction());
+
+        // Past the start of the other one, 110, but not past that of this one, 100.
+        second(1_200, 108, move(XYZ, 1_200, -0.03, 8));
+
+        assertEquals(2, events().size());
     }
 
     @Test
