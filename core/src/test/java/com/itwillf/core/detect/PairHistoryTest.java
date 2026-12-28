@@ -106,6 +106,22 @@ class PairHistoryTest {
     }
 
     @Test
+    void theMeanVolumeNeedsOneKnownMinute() {
+        Bar[] bars = new Bar[TENS];
+        assertEquals(Double.NaN, history(tens(bars)).meanVolume(60, NOW, LONG_AGO));
+        assertEquals(0, history(tens(bars)).knownUntilMs());
+
+        Arrays.fill(bars, TENS - 60 * 6, TENS - 59 * 6, bar(1, 100));
+        Arrays.fill(bars, TENS - 59 * 6, TENS - 58 * 6, bar(1, 200));
+        PairHistory history = history(tens(bars));
+
+        assertEquals(900, history.meanVolume(60, NOW, LONG_AGO));
+        assertEquals(4_500, history.meanVolume(300, NOW, NOW - 2 * HOUR));
+        assertEquals(1_200, history.meanVolume(60, NOW, NOW - 59 * MINUTE));
+        assertEquals(NOW - 58 * MINUTE, history.knownUntilMs());
+    }
+
+    @Test
     void theLast15MinutesDoNotCount() {
         Bar[] bars = walk(1, 0.001);
         Bar[] busy = bars.clone();

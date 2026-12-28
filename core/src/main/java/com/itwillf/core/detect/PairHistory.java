@@ -108,6 +108,31 @@ final class PairHistory {
         return sum;
     }
 
+    /** The end of the newest minute that was known. 0 if there is none. */
+    long knownUntilMs() {
+        return minutes.end * MINUTE_MS;
+    }
+
+    /**
+     * The mean volume of windows of this length over the known minutes of the time that
+     * {@link #normal} looks at, however few they are. NaN without any.
+     */
+    double meanVolume(int windowSeconds, long nowMs, long firstTradeMs) {
+        boolean isYoung = firstTradeMs > nowMs - DAY_MS;
+        long to = minutes.end(nowMs - (isYoung ? windowSeconds * 1_000L : RECENT_MS));
+        double sum = 0;
+        int known = 0;
+        for (long index = minutes.start(Math.max(nowMs - DAY_MS - RECENT_MS, firstTradeMs));
+                index < to; index++) {
+            float volume = minutes.volume[minutes.slot(index)];
+            if (!Float.isNaN(volume)) {
+                sum += volume;
+                known++;
+            }
+        }
+        return sum / known * windowSeconds / 60;
+    }
+
     /**
      * What is normal in windows of this length. Null if fewer than 60 of them are known.
      *

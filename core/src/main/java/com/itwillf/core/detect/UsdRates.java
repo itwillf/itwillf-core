@@ -54,6 +54,7 @@ public final class UsdRates {
             }
             Rate rate = rates.getOrDefault(quote, new Rate());
             rate.inverse = isInverse;
+            rate.source = source;
             newRates.put(quote, rate);
             newBySource.put(source, rate);
         }
@@ -79,6 +80,12 @@ public final class UsdRates {
         return rate == null || nowMs - rate.timeMs > MAX_AGE_MS ? Double.NaN : rate.dollars;
     }
 
+    /** The pair that this currency's rate comes from. Null if it has none, as dollars. */
+    Instrument source(String quote) {
+        Rate rate = rates.get(quote);
+        return rate == null ? null : rate.source;
+    }
+
     /** True if this pair, such as USDT/TRY, is where its own quote currency's rate comes from. */
     public boolean isInverseSource(Instrument pair) {
         Rate rate = bySource.get(pair);
@@ -98,6 +105,7 @@ public final class UsdRates {
     private static final class Rate {
         /** Whether its source is a pair such as USDT/TRY. */
         boolean inverse;
+        Instrument source;
         double dollars = Double.NaN;
         long timeMs;
     }

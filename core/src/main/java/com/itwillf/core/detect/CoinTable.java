@@ -48,6 +48,10 @@ public record CoinTable(Set<String> dollars, Set<String> standalone, Set<String>
         }
     }
 
+    boolean isLeader(String base) {
+        return LEADERS.contains(base);
+    }
+
     public Reference referenceOf(String base) {
         if (LEADERS.contains(base) || dollars.contains(base) || standalone.contains(base)) {
             return new Reference.Nothing();
