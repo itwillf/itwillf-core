@@ -224,6 +224,8 @@ public final class Replay {
      * pair that appears when others have been known for a day is a new listing.
      */
     private void prepare(BarChunk chunk, int from, int to) {
+        // As in the scanner, one that comes back is prepared again: the detection may have forgotten it.
+        ready.retainAll(pairs);
         Map<Instrument, OptionalLong> added = new HashMap<>();
         for (Instrument pair : pairs) {
             if (ready.contains(pair)) {

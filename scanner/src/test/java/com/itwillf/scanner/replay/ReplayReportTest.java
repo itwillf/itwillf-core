@@ -1,6 +1,8 @@
 package com.itwillf.scanner.replay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.core.detect.Detection;
 import com.itwillf.core.event.Direction;
@@ -39,7 +41,7 @@ class ReplayReportTest {
         assertEquals("""
                 Events from 2026-12-25 06:00 to 2026-12-27 00:00 UTC
 
-                2026-12-25, only from 06:00
+                2026-12-25 (partial: from 06:00)
                               all  price volume   10 s   60 s  300 s  busiest hour
                   events        3      1      2      1      1      1  2026-12-25 10:00 with 2
                   alerts        1      1      0      0      1      0  2026-12-25 10:00 with 1
@@ -55,7 +57,7 @@ class ReplayReportTest {
                               all  price volume   10 s   60 s  300 s  busiest hour
                   events        4      2      2      1      2      1  2026-12-25 10:00 with 2
                   alerts        2      2      0      0      2      0  2026-12-25 10:00 with 1
-                  median day: 2.0 events, 1.0 alerts
+                  median whole day: 1.0 events, 1.0 alerts
                 """, report.text(FROM, TO));
     }
 
@@ -73,8 +75,19 @@ class ReplayReportTest {
                               all  price volume  busiest hour
                   events        0      0      0
                   alerts        0      0      0
-                  median day: 0.0 events, 0.0 alerts
+                  median whole day: 0.0 events, 0.0 alerts
                 """, report.text(Instant.parse("2026-12-26T00:00:00Z"), TO));
+    }
+
+    @Test
+    void noMedianWithoutAWholeDay() {
+        event(1, "SOL", Direction.UP, 60, "2026-12-25T10:00:05Z", null, 7);
+
+        String text = report.text(FROM, Instant.parse("2026-12-26T06:00:00Z"));
+
+        assertTrue(text.contains("\n2026-12-25 (partial: from 06:00)\n"), text);
+        assertTrue(text.contains("\n2026-12-26 (partial: until 06:00)\n"), text);
+        assertFalse(text.contains("median"), text);
     }
 
     @Test

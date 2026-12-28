@@ -149,6 +149,27 @@ class ReplayTest {
         assertEquals(Instant.ofEpochMilli(START + 10 * MINUTE_MS).toString(), event.get("listed_at"));
     }
 
+    /** By then the detection has forgotten it. */
+    @Test
+    void aPairThatWasAwayForMoreThanADayIsEvaluatedAgain() throws Exception {
+        past(START, BTC, COIN);
+        long backAt = START + 30 * HOUR_MS;
+        for (int hour = 0; hour < 56; hour++) {
+            long at = START + hour * HOUR_MS;
+            Map<Instrument, Bar[]> bars = new HashMap<>();
+            bars.put(BTC, bars(60, 1, 6 * VOLUME));
+            if (hour == 0 || at >= backAt) {
+                bars.put(COIN, bars(60, hour < 55 ? 1 : 1.1, hour == 55 ? 100 * VOLUME : 6 * VOLUME));
+            }
+            store.put(new BarChunk("binance", 60, at, bars));
+        }
+
+        Map<String, String> event = only(replay(60, START, START + 56 * HOUR_MS));
+
+        assertEquals("币安COIN", event.get("coin"));
+        assertEquals("", event.get("listed_at"));
+    }
+
     // The command
 
     @Test

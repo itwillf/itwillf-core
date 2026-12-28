@@ -109,8 +109,9 @@ It needs no database. The first day only tells what is normal:
 ./gradlew :scanner:archiveReplay --args='--dir=/tmp/archive --from=2026-12-13 --to=2026-12-27 --out=/tmp/events.csv'
 ```
 
-A downloaded day is about 60 MB and is not fetched again. Replays use one core and up to 1 GB each,
-so several can run at once, each with its own period or numbers.
+A downloaded day is about 60 MB and is not fetched again. One that Binance is still publishing is
+not saved, and the command says so and fails; run it again later. Replays use one core and up to
+1 GB each, so several can run at once, each with its own period or numbers.
 
 ### Browser tests
 

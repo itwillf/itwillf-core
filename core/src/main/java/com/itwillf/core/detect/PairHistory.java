@@ -22,8 +22,11 @@ final class PairHistory {
     private static final long DAY_MS = 24 * 60 * MINUTE_MS;
     /** Left out at the end, so that a move does not become its own normal. */
     private static final long RECENT_MS = 15 * MINUTE_MS;
-    /** 24 h 15 min, and a little more to find the last price before that. */
-    private static final int KEPT_MINUTES = 24 * 60 + 20;
+    /**
+     * 24 h 15 min, and a little more to find the last price before that, also when a normal is only
+     * asked for minutes after its time.
+     */
+    private static final int KEPT_MINUTES = 24 * 60 + 30;
     /** 20 of 24 hours. With fewer bars of 10 s, short windows are judged by the minutes. */
     private static final int MIN_KNOWN_TENS = 20 * 60 * TENS_PER_MINUTE;
     private static final int MIN_WINDOWS = 60;

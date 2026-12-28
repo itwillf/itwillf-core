@@ -135,6 +135,23 @@ class ArchiveReplayTest {
                 listed);
     }
 
+    /** By then the detection has forgotten it. */
+    @Test
+    void aPairThatWasAwayForMoreThanADayIsEvaluatedAgain() throws Exception {
+        for (int day = 0; day < 4; day++) {
+            put("BTCUSDT", FIRST.plusDays(day), 0, -1);
+            put("QUIETUSDT", FIRST.plusDays(day), 0, -1);
+        }
+        put("BACKUSDT", FIRST, 0, -1);
+        put("BACKUSDT", SECOND, 0, -1);
+        put("BACKUSDT", FIRST.plusDays(3), LISTING, PUMP);
+        download(0).run(FIRST, FIRST.plusDays(3));
+
+        List<Map<String, String>> events = events(replay(FIRST.plusDays(3)));
+
+        assertEquals(List.of("BACK"), events.stream().map(event -> event.get("coin")).toList());
+    }
+
     @Test
     void theSameFilesGiveTheSameReport() throws Exception {
         archive();
@@ -203,7 +220,6 @@ class ArchiveReplayTest {
     void aDayThatIsThereIsNotFetchedAgain() throws Exception {
         put("AUSDT", FIRST, 0, -1);
         put("AUSDT", SECOND, 0, -1);
-        put("GONEUSDT", FIRST, 0, -1);
         download().run(FIRST, FIRST);
         requests.clear();
 
@@ -224,6 +240,44 @@ class ArchiveReplayTest {
 
         assertTrue(Files.exists(ArchiveDay.file(directory, FIRST)));
         assertFalse(Files.exists(ArchiveDay.file(directory, SECOND)));
+    }
+
+    /** Binance publishes a day pair by pair. */
+    @Test
+    void aDayThatIsStillBeingPublishedIsNotSaved() throws Exception {
+        for (int i = 0; i < 20; i++) {
+            put("A" + i + "USDT", FIRST, 0, -1);
+            if (i < 18) {
+                put("A" + i + "USDT", SECOND, 0, -1);
+            }
+        }
+        // It does not make up for the two that are missing.
+        put("NEWUSDT", SECOND, 0, -1);
+
+        Exception failure = assertThrows(IOException.class, () -> download().run(FIRST, SECOND));
+
+        assertTrue(failure.getMessage().contains(SECOND.toString()), failure.getMessage());
+        assertTrue(log.stream().anyMatch(line -> line.contains("WARNING") && line.contains("18 of the 20")),
+                () -> "" + log);
+        assertTrue(Files.exists(ArchiveDay.file(directory, FIRST)));
+        assertFalse(Files.exists(ArchiveDay.file(directory, SECOND)));
+
+        put("A18USDT", SECOND, 0, -1);
+        download().run(FIRST, SECOND);
+
+        assertTrue(Files.exists(ArchiveDay.file(directory, SECOND)));
+    }
+
+    @Test
+    void aDayBeforeTheOneThatIsThereIsComparedToo() throws Exception {
+        put("AUSDT", FIRST, 0, -1);
+        put("AUSDT", SECOND, 0, -1);
+        put("BUSDT", SECOND, 0, -1);
+        download().run(SECOND, SECOND);
+
+        assertThrows(IOException.class, () -> download().run(FIRST, SECOND));
+
+        assertFalse(Files.exists(ArchiveDay.file(directory, FIRST)));
     }
 
     @Test
@@ -321,14 +375,22 @@ class ArchiveReplayTest {
     // What is tested
 
     private ArchiveDownload download() {
+        return download(ArchiveDownload.MIN_SHARE);
+    }
+
+    private ArchiveDownload download(double minShare) {
         return new ArchiveDownload(URI.create("http://localhost:" + server.getAddress().getPort() + "/"),
-                directory, Duration.ofMillis(1), log::add);
+                directory, Duration.ofMillis(1), minShare, log::add);
     }
 
     private ReplayReport replay() throws IOException {
+        return replay(SECOND);
+    }
+
+    private ReplayReport replay(LocalDate to) throws IOException {
         var report = new ReplayReport();
         new ArchiveReplay(ReplayOptions.parse(new String[0], Set.of()).settings(), report)
-                .run(directory, FIRST, SECOND);
+                .run(directory, FIRST, to);
         return report;
     }
 

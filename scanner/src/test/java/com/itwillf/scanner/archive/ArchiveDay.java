@@ -67,6 +67,10 @@ final class ArchiveDay implements Closeable {
             return this;
         }
 
+        Pair pair() {
+            return pair;
+        }
+
         int size() {
             return size;
         }

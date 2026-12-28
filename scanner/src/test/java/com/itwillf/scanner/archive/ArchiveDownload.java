@@ -29,6 +29,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipInputStream;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -57,24 +58,33 @@ public final class ArchiveDownload {
             "JPY", "MXN", "PLN", "ARS", "ZAR", "UAH", "RON", "CZK", "IDR", "COP", "THB", "AED", "KZT");
     private static final int PARALLEL = 24;
     private static final int ATTEMPTS = 5;
+    /**
+     * A day must have this share of the pairs of a day next to it. The archive gets the files of a day
+     * one after the other, and one that is not there yet looks like a pair that did not trade.
+     */
+    static final double MIN_SHARE = 0.95;
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final long DAY_MICROS = 86_400_000_000L;
 
     private final URI archive;
     private final Path directory;
     private final Duration retryDelay;
+    private final double minShare;
     private final Consumer<String> log;
     private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(TIMEOUT).build();
 
     /**
      * @param archive    ends with a slash
+     * @param minShare   see {@link #MIN_SHARE}
      * @param retryDelay before the second attempt; it doubles with each further one
      */
-    ArchiveDownload(URI archive, Path directory, Duration retryDelay, Consumer<String> log) {
+    ArchiveDownload(URI archive, Path directory, Duration retryDelay, double minShare,
+                    Consumer<String> log) {
         this.archive = archive;
         this.directory = directory;
         this.retryDelay = retryDelay;
+        this.minShare = minShare;
         this.log = log;
     }
 
@@ -83,7 +93,7 @@ public final class ArchiveDownload {
         LocalDate to = LocalDate.parse(options.required("to"));
         int days = Integer.parseInt(options.required("days"));
         new ArchiveDownload(ARCHIVE, Path.of(options.required("dir")), Duration.ofSeconds(1),
-                System.out::println).run(to.minusDays(days - 1), to);
+                MIN_SHARE, System.out::println).run(to.minusDays(days - 1), to);
     }
 
     /** Both days included. */
@@ -102,8 +112,15 @@ public final class ArchiveDownload {
         }
         log.accept(pairs.size() + " symbols, and " + leftOut.size() + " left out without a known quote: "
                 + leftOut);
+        List<LocalDate> incomplete = new ArrayList<>();
         for (LocalDate date : missing) {
-            fetch(date, pairs);
+            if (!fetch(date, pairs)) {
+                incomplete.add(date);
+            }
+        }
+        if (!incomplete.isEmpty()) {
+            throw new IOException("Not saved, because the archive lacks too many pairs: " + incomplete
+                    + ". Try again later");
         }
     }
 
@@ -119,7 +136,8 @@ public final class ArchiveDownload {
         return Optional.empty();
     }
 
-    private void fetch(LocalDate date, List<Instrument> pairs) throws IOException, InterruptedException {
+    /** Returns false, and saves nothing, if the day does not look complete. */
+    private boolean fetch(LocalDate date, List<Instrument> pairs) throws IOException, InterruptedException {
         long startedAt = System.nanoTime();
         List<PairDay> days = new ArrayList<>();
         long seconds = 0;
@@ -142,10 +160,34 @@ public final class ArchiveDownload {
         if (days.isEmpty()) {
             throw new IOException("The archive has nothing of " + date + " yet");
         }
+        if (!isComplete(date, days)) {
+            return false;
+        }
         ArchiveDay.write(directory, date, days);
         log.accept("%s: %d pairs, %d seconds with trades, %d MB, in %d s".formatted(date, days.size(),
                 seconds, Files.size(ArchiveDay.file(directory, date)) / 1_000_000,
                 (System.nanoTime() - startedAt) / 1_000_000_000));
+        return true;
+    }
+
+    /** Compared with the days before and after it, if they are there. */
+    private boolean isComplete(LocalDate date, List<PairDay> days) throws IOException {
+        Set<Instrument> found = days.stream().map(day -> day.pair().instrument()).collect(Collectors.toSet());
+        for (LocalDate neighbour : List.of(date.minusDays(1), date.plusDays(1))) {
+            if (!Files.exists(ArchiveDay.file(directory, neighbour))) {
+                continue;
+            }
+            try (ArchiveDay day = ArchiveDay.open(directory, neighbour)) {
+                long shared = day.pairs().stream().filter(pair -> found.contains(pair.instrument())).count();
+                if (shared < minShare * day.pairs().size()) {
+                    log.accept("WARNING: %s is NOT saved. The archive has only %d of the %d pairs of %s, so it is "
+                            .formatted(date, shared, day.pairs().size(), neighbour)
+                            + "probably still being published");
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** Empty if the archive has no file of this pair and day. */

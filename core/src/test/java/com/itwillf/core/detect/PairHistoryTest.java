@@ -446,7 +446,7 @@ class PairHistoryTest {
         assertEquals(1, history.knownMinutes(NOW - 3 * MINUTE, NOW - MINUTE - 1));
         assertEquals(0, history.knownMinutes(NOW, NOW - HOUR));
         assertEquals(0, history.knownMinutes(NOW, NOW + HOUR));
-        assertEquals(1_460, history.knownMinutes(0, Long.MAX_VALUE));
+        assertEquals(1_470, history.knownMinutes(0, Long.MAX_VALUE));
     }
 
     @Test

@@ -190,29 +190,19 @@ public final class Detector {
     private void refreshNormals(WatchedPair[] watched, long nowMs) {
         if (!justReady.isEmpty()) {
             // All of them, whatever their connection, since the market is made of them.
-            justReady.forEach(pair -> refresh(pair, nowMs));
+            justReady.forEach(pair -> pair.refresh(nowMs));
             justReady.clear();
             nextMinuteMs = Long.MIN_VALUE;
         }
         for (WatchedPair pair : watched) {
-            boolean hasGrown = pair.isReady() && pair.lacksNormals()
-                    && isLargeEnough(pair, rate(pair, nowMs));
-            if (hasGrown || pair.isRefreshDue(nowMs)) {
-                refresh(pair, nowMs);
-            }
-            if (hasGrown && pair.needsTypical(nowMs)) {
-                // A new listing is judged at once, and nobody may have needed this before.
-                nextMinuteMs = Long.MIN_VALUE;
+            if (pair.isRefreshDue(nowMs)) {
+                pair.refresh(nowMs);
             }
         }
         if (nowMs >= nextMinuteMs) {
             nextMinuteMs = (Math.floorDiv(nowMs, MINUTE_MS) + 1) * MINUTE_MS;
             survey.run(nowMs);
         }
-    }
-
-    private void refresh(WatchedPair pair, long nowMs) {
-        pair.refresh(nowMs, rate(pair, nowMs), settings.minDayVolumeUsd());
     }
 
     // Every second

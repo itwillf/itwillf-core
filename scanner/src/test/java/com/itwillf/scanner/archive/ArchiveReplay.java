@@ -109,6 +109,8 @@ public final class ArchiveReplay {
     }
 
     private void prepare(Set<Instrument> pairs) {
+        // As in the scanner, one that comes back is prepared again: the detection may have forgotten it.
+        ready.retainAll(pairs);
         Map<Instrument, OptionalLong> added = new HashMap<>();
         for (Instrument pair : pairs) {
             if (ready.add(pair)) {

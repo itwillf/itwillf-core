@@ -58,9 +58,10 @@ final class WatchedPair {
     /** In the quote currency; since the listing for a new one. */
     private double dayVolume;
     private long refreshAtMs;
+    /** The time as of which a normal that is still due is worked out. */
     private long refreshedMs;
-    /** Whether it is large enough to need them. */
-    private boolean hasNormals;
+    /** The latest refresh, or the latest change of what is typical. */
+    private long blendedMs;
     /** Whether a normal is still to be worked out, as of the last refresh. */
     private final boolean[] isDue;
     /** What is normal for a liquid coin, by window. Belongs to the survey, which changes it. */
@@ -191,25 +192,18 @@ final class WatchedPair {
         return ready && nowMs >= refreshAtMs;
     }
 
-    /** Whether {@link #refresh} found the pair too small, or was never called. */
-    boolean lacksNormals() {
-        return !hasNormals;
-    }
-
     /**
      * Its own numbers have to be worked out again. That is most of the work of the detection, and
-     * most of them are never looked at. So a normal is only worked out when it is asked for, as of
-     * now.
-     *
-     * @param rate in dollars, of its quote currency. Without one, and below this volume in a day,
-     *             the pair is not evaluated and has no normals
+     * those of most pairs are never looked at. So a normal is only worked out when it is asked for,
+     * as of now.
      */
-    void refresh(long nowMs, double rate, double minDayVolumeUsd) {
+    void refresh(long nowMs) {
         boolean young = isYoung(nowMs);
         long periodMs = young ? YOUNG_REFRESH_MS : REFRESH_MS;
         long turnMs = turn * SECOND_MS % periodMs;
         refreshAtMs = (Math.floorDiv(nowMs - turnMs, periodMs) + 1) * periodMs + turnMs;
         refreshedMs = nowMs;
+        blendedMs = nowMs;
 
         // The history runs behind by a minute or two.
         double known = history.volume24h(nowMs)
@@ -217,8 +211,7 @@ final class WatchedPair {
         // What was seen of a new pair stays seen, even if a minute of it is incomplete.
         dayVolume = young ? Math.max(dayVolume, known) : known;
 
-        hasNormals = dayVolume * rate >= minDayVolumeUsd;
-        Arrays.fill(isDue, hasNormals);
+        Arrays.fill(isDue, true);
         Arrays.fill(own, null);
         Arrays.fill(normals, null);
     }
@@ -231,40 +224,31 @@ final class WatchedPair {
         own[window] = history.normal(length, refreshedMs, fromMs);
         meanVolume[window] = own[window] == null
                 ? history.meanVolume(length, refreshedMs, fromMs) : Double.NaN;
-        blend(window, refreshedMs);
-    }
-
-    /** As far as is known: a normal that nobody asked for may turn out to be missing. */
-    boolean needsTypical(long nowMs) {
-        if (!hasNormals || isYoung(nowMs)) {
-            return hasNormals;
-        }
-        for (int i = 0; i < own.length; i++) {
-            if (own[i] == null && !isDue[i]) {
-                return true;
-            }
-        }
-        return false;
+        blend(window);
     }
 
     /** What is typical has changed. */
     void blend(long nowMs) {
+        blendedMs = nowMs;
+        if (!ready) {
+            return;
+        }
         for (int i = 0; i < own.length; i++) {
-            if (hasNormals && !isDue[i]) {
-                blend(i, nowMs);
+            if (!isDue[i]) {
+                blend(i);
             }
         }
     }
 
-    private void blend(int i, long nowMs) {
-        boolean young = isYoung(nowMs);
+    private void blend(int i) {
+        boolean young = isYoung(blendedMs);
         if (own[i] != null && (!young || typical[i] == null)) {
             normals[i] = own[i];
         } else if (typical[i] == null) {
             normals[i] = null;
         } else if (own[i] != null) {
-            normals[i] = Normal.blend(typical[i], own[i], (double) (nowMs - listedAtMs) / HOUR_MS);
-        } else if (!Double.isNaN(meanVolume[i]) || isInFirstHour(nowMs)) {
+            normals[i] = Normal.blend(typical[i], own[i], (double) (blendedMs - listedAtMs) / HOUR_MS);
+        } else if (!Double.isNaN(meanVolume[i]) || isInFirstHour(blendedMs)) {
             normals[i] = new Normal(typical[i].priceSpread(), meanVolume[i],
                     typical[i].typicalLog(), typical[i].volumeSpread());
         } else {

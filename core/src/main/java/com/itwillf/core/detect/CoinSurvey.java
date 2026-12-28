@@ -91,11 +91,6 @@ final class CoinSurvey {
 
     /** The median of each number over the liquid coins that have a day of their own. */
     private void findTypical(Collection<WatchedPair> liquid, long nowMs) {
-        List<WatchedPair> needy = pairs.values().stream()
-                .filter(pair -> pair.needsTypical(nowMs)).toList();
-        if (needy.isEmpty()) {
-            return;
-        }
         for (int i = 0; i < typical.length; i++) {
             List<Normal> normals = new ArrayList<>(liquid.size());
             for (WatchedPair pair : liquid) {
@@ -110,7 +105,7 @@ final class CoinSurvey {
                     median(normals, Normal::typicalLog),
                     median(normals, Normal::volumeSpread));
         }
-        needy.forEach(pair -> pair.blend(nowMs));
+        pairs.values().forEach(pair -> pair.blend(nowMs));
     }
 
     private static double median(List<Normal> normals, ToDoubleFunction<Normal> number) {

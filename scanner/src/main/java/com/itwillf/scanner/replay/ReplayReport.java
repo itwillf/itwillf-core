@@ -157,22 +157,34 @@ public final class ReplayReport {
         text.append("\nAll days\n");
         append(text, new Counts(List.copyOf(events.values()),
                 events.values().stream().filter(found -> found.alerted != null).toList()), windows);
-        appendMedians(text, days);
+        appendMedians(text, days.stream().filter(day -> isWhole(day, from, to)).toList());
         return text.toString();
     }
 
     private record Counts(List<Found> events, List<Found> alerts) {
     }
 
+    private static Instant start(LocalDate day) {
+        return day.atStartOfDay(ZoneOffset.UTC).toInstant();
+    }
+
+    private static boolean isWhole(LocalDate day, Instant from, Instant to) {
+        return !from.isAfter(start(day)) && !to.isBefore(start(day.plusDays(1)));
+    }
+
     /** A day that is not whole should not be compared with the others. */
     private static void appendPart(StringBuilder text, LocalDate day, Instant from, Instant to) {
-        Instant start = day.atStartOfDay(ZoneOffset.UTC).toInstant();
-        if (from.isAfter(start)) {
-            text.append(", only from ").append(minute(from).substring(11));
+        if (isWhole(day, from, to)) {
+            return;
         }
-        if (to.isBefore(start.plus(1, ChronoUnit.DAYS))) {
-            text.append(", only until ").append(minute(to).substring(11));
+        text.append(" (partial:");
+        if (from.isAfter(start(day))) {
+            text.append(" from ").append(minute(from).substring(11));
         }
+        if (to.isBefore(start(day.plusDays(1)))) {
+            text.append(" until ").append(minute(to).substring(11));
+        }
+        text.append(')');
     }
 
     private static void append(StringBuilder text, Counts counts, List<Integer> windows) {
@@ -212,7 +224,10 @@ public final class ReplayReport {
     }
 
     private void appendMedians(StringBuilder text, List<LocalDate> days) {
-        text.append("  median day: ")
+        if (days.isEmpty()) {
+            return;
+        }
+        text.append("  median whole day: ")
                 .append(median(days, found -> found.first.detectedAt())).append(" events, ")
                 .append(median(days, found -> found.alerted == null ? null : found.alerted.alertedAt()))
                 .append(" alerts\n");

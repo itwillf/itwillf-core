@@ -11,7 +11,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.itwillf.core.detect.DetectionSettings.Window;
 import com.itwillf.core.market.Bar;
+import com.itwillf.core.market.BarChunk;
 import com.itwillf.core.market.Instrument;
 import java.util.ArrayList;
 import java.util.List;
@@ -233,6 +235,67 @@ class DetectorTest {
 
         IntStream.rangeClosed(1, 8).forEach(i -> trading.move(stock(i), 0.03, 60));
         assertEquals(List.of(), onThePage(floor.run(400)));
+    }
+
+    /** It belongs to the market until the next survey, and so do its normals. */
+    @Test
+    void aCoinThatFallsBelowTheMinimumDoesNotTearTheMarketApart() {
+        IntStream.rangeClosed(1, 4).forEach(i -> trading.add(stock(i), 100, VOLUME));
+        Instrument falling = stock(5);
+        trading.add(falling, 100, 2.5);
+        // $100,000 of its past day leave that 8 minutes from now, and $216,000 remain.
+        Bar large = new Bar(100, 100, 100, 100, 10_000, 10_000, 10);
+        floor.detector.history(new BarChunk(Trading.EXCHANGE, 10, trading.nowMs() - 86_400_000 + 7 * 60_000,
+                Map.of(falling, new Bar[] {large, large, large, large, large, large})));
+        floor.open();
+        assertTrue(floor.detector.prices().liquid().containsKey("S5B"));
+
+        trading.volume(stock(1), 20, 1_000);
+        floor.run(60);
+        for (int second = 0; second < 600; second++) {
+            int at = second;
+            assertTrue(pairs(floor.run(1)).contains(stock(1)), () -> "after " + at + " s");
+        }
+        assertFalse(floor.detector.prices().liquid().containsKey("S5B"));
+    }
+
+    /** Nobody needed what is typical before. */
+    @Test
+    void aPairWithAShortHistoryIsJudgedByWhatIsTypicalAtOnce() {
+        Instrument late = pair("C7", "USDC");
+        TradingFloor only = floorWithAShortHistoryOf(late);
+        only.ready(only.trading.pairs());
+        // Ends 10 s into a minute.
+        only.run(310);
+
+        only.trading.volume(late, 100, 60);
+
+        assertEquals(Set.of(late), pairs(only.run(20)));
+    }
+
+    @Test
+    void whatIsTypicalCountsAsSoonAsItIsKnown() {
+        Instrument late = pair("C7", "USDC");
+        TradingFloor only = floorWithAShortHistoryOf(late);
+        only.ready(Set.of(late));
+        only.run(310);
+        only.trading.volume(late, 100, 60);
+        assertEquals(List.of(), only.run(40));
+
+        only.ready(Set.of(BTC, ETH, coin(1), coin(2), coin(3), coin(4)));
+
+        assertEquals(Set.of(late), pairs(only.run(5)));
+    }
+
+    /** With 5-minute windows only. 3 hours are too few for a normal of those. */
+    private static TradingFloor floorWithAShortHistoryOf(Instrument late) {
+        Window window = TestSettings.DEFAULT.windows().getLast();
+        TradingFloor floor = new TradingFloor(DetectorMinimumsTest.with(window, 250_000, 25_000, 2));
+        floor.trading.add(late, 7, 30);
+        floor.trading.history(floor.trading.pairs().stream().filter(pair -> !pair.equals(late)).toList(),
+                24 * 60 + 15).forEach(floor.detector::history);
+        floor.trading.history(Set.of(late), 3 * 60).forEach(floor.detector::history);
+        return floor;
     }
 
     @Test
