@@ -1,44 +1,47 @@
 package com.itwillf.web;
 
+import java.io.IOException;
 import java.net.URI;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
-import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
+import org.springframework.util.DigestUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 
-/**
- * The page at {@code /}: the live page when {@code itwillf.live} is true, else the placeholder.
- * Their file names redirect there, so that each address shows what {@code /} shows.
- */
+/** The live page at {@code /}. Its script and style are in it, so it is all a browser needs. */
 @Controller
 class PageController {
 
-    private final Resource page;
+    /** Null when built without the UI. */
+    private final byte[] page;
+    private final String etag;
 
-    // A string, read as @LiveOnly reads it: a boolean would also take yes, on and 1, and show the
-    // live page without the API it needs.
-    PageController(@Value("${itwillf.live:false}") String live) {
-        page = new ClassPathResource("true".equalsIgnoreCase(live) ? "static/live.html" : "static/index.html");
+    PageController() throws IOException {
+        var file = new ClassPathResource("static/index.html");
+        page = file.exists() ? file.getContentAsByteArray() : null;
+        // From the content, so that every machine with this version gives the same. Weak, because
+        // the page is also sent compressed.
+        etag = page == null ? null : "W/\"" + DigestUtils.md5DigestAsHex(page) + "\"";
     }
 
+    /** The browser asks every time, and gets the page only if it has changed. */
     @GetMapping("/")
-    ResponseEntity<Resource> page() {
-        if (!page.exists()) { // built without the UI
+    ResponseEntity<byte[]> page() {
+        if (page == null) {
             return ResponseEntity.notFound().build();
         }
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noCache())
+                .eTag(etag)
                 .contentType(MediaType.parseMediaType("text/html;charset=UTF-8"))
                 .body(page);
     }
 
-    @GetMapping({"/index.html", "/live.html"})
-    ResponseEntity<Void> fileNames() {
+    @GetMapping("/index.html")
+    ResponseEntity<Void> fileName() {
         return ResponseEntity.status(HttpStatus.FOUND).location(URI.create("/")).build();
     }
 }

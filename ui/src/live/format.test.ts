@@ -69,6 +69,7 @@ test('emptyText says nothing is unusual only when the scanner is healthy', () =>
     [false, status(5)],
     [true, status(31)],
     [true, status(5, ['bybit'])],
+    [true, { serverTime: before(0), scanner: null }],
     [true, null],
   ] as const) {
     expect(emptyText(connected, s, now)).toBe('Waiting for the scanner')

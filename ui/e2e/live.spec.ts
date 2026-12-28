@@ -54,6 +54,11 @@ async function heartbeat(request: APIRequestContext, ageMs = 0) {
   await expect(await request.post('/test/status', { data: status })).toBeOK()
 }
 
+const FONT_HOSTS = /^https:\/\/fonts\.(googleapis|gstatic)\.com\//
+
+// Nothing here needs the real fonts, and the tests should not depend on another site.
+test.beforeEach(({ page }) => page.route(FONT_HOSTS, (route) => route.abort()))
+
 const header = (page: Page) => page.locator('header .status')
 const row = (page: Page, coin: string) => page.getByRole('listitem').filter({ hasText: coin })
 
@@ -129,6 +134,43 @@ test('shows the delayed state', async ({ page, request }) => {
   await page.goto('/')
 
   await expect(header(page)).toHaveText('Scanner delayed, last update 3 min ago')
+})
+
+test('usableOn4G', async ({ page, request }) => {
+  await heartbeat(request)
+  const list = Array.from({ length: 50 }, (_, i) => event(`FOUR${i}G`))
+  await Promise.all(list.map((e) => publish(request, e)))
+  const network = await page.context().newCDPSession(page)
+  const bytesPerSecond = 1_600_000 / 8
+  await network.send('Network.enable')
+  await network.send('Network.emulateNetworkConditions', {
+    offline: false,
+    latency: 150,
+    downloadThroughput: bytesPerSecond,
+    uploadThroughput: bytesPerSecond,
+  })
+  await network.send('Emulation.setCPUThrottlingRate', { rate: 4 })
+
+  const opened = performance.now()
+  await page.goto('/', { waitUntil: 'commit' })
+  await page.getByRole('listitem').first().waitFor()
+  const tookMs = performance.now() - opened
+
+  test.info().annotations.push({ type: 'first row', description: `${Math.round(tookMs)} ms` })
+  expect(tookMs).toBeLessThan(2500)
+})
+
+test('fontsDoNotHoldUpThePage', async ({ page, request }) => {
+  await heartbeat(request)
+  await publish(request, event('NOFONT'))
+  // Neither answered nor refused, as behind some firewalls: the worst case.
+  let asked = 0
+  await page.route(FONT_HOSTS, () => void asked++)
+
+  await page.goto('/', { waitUntil: 'commit' })
+
+  await expect(row(page, 'NOFONT')).toBeVisible()
+  expect(asked).toBeGreaterThan(0)
 })
 
 test.describe('on a narrow screen', () => {

@@ -14,7 +14,6 @@ import org.springframework.context.annotation.Configuration;
  * The live page's connection to the store, a pool of 2 and the feed's LISTEN connection, and the
  * rate limit on its endpoints. The web app only reads; it never runs migrations.
  */
-@LiveOnly
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(LiveProperties.class)
 class LiveConfiguration {
@@ -22,7 +21,7 @@ class LiveConfiguration {
     @Bean
     HikariDataSource dataSource(LiveProperties properties) {
         if (properties.databaseUrl() == null || properties.databaseUrl().isBlank()) {
-            throw new IllegalStateException("itwillf.live needs DATABASE_URL");
+            throw new IllegalStateException("DATABASE_URL is not set, and the web app needs a database");
         }
         return Database.open(properties.databaseUrl(), 2);
     }

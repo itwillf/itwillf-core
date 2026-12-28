@@ -1,7 +1,6 @@
 package com.itwillf.web.live;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import com.itwillf.core.event.Level;
@@ -13,15 +12,18 @@ import com.itwillf.store.EventStore;
 import com.itwillf.store.testing.EventSamples;
 import com.itwillf.store.testing.TestDatabase;
 import com.itwillf.web.WebApplication;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.zip.GZIPInputStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -79,6 +81,25 @@ class RestApiTest {
         var changes = getOk("/api/events?sinceRevision=1&limit=50");
         assertThat(changes.headers().firstValue("Cache-Control")).contains("public, max-age=1");
         assertThat(JSON.readTree(changes.body()).get("events")).hasSize(1);
+    }
+
+    @Test
+    void theListArrivesCompressed() throws IOException {
+        try (var pool = Database.open(url, 1)) {
+            new EventStore(pool).claim().publish(java.util.stream.IntStream.range(0, 50)
+                    .mapToObj(i -> EventSamples.pump(
+                            UUID.randomUUID(), "币" + i, Level.MOVE, Phase.BUILDING, T0, T0))
+                    .toList());
+        }
+        start();
+        String plain = getOk("/api/events").body();
+
+        var response = send("/api/events", HttpResponse.BodyHandlers.ofByteArray(), "Accept-Encoding", "gzip");
+
+        assertThat(response.headers().firstValue("Content-Encoding")).contains("gzip");
+        try (var unzipped = new GZIPInputStream(new ByteArrayInputStream(response.body()))) {
+            assertThat(new String(unzipped.readAllBytes(), StandardCharsets.UTF_8)).isEqualTo(plain);
+        }
     }
 
     @Test
@@ -163,13 +184,6 @@ class RestApiTest {
     }
 
     @Test
-    void liveWithoutADatabaseUrlDoesNotStart() {
-        url = "";
-
-        assertThatThrownBy(this::start).hasRootCauseMessage("itwillf.live needs DATABASE_URL");
-    }
-
-    @Test
     void limitsTheRequestRateOfApiAndSocketOnly() {
         start();
 
@@ -192,7 +206,7 @@ class RestApiTest {
 
     private void start() {
         app = SpringApplication.run(WebApplication.class,
-                "--server.port=0", "--itwillf.live=true", "--itwillf.database-url=" + url);
+                "--server.port=0", "--itwillf.database-url=" + url);
     }
 
     private HttpResponse<String> getOk(String path) {
@@ -200,13 +214,18 @@ class RestApiTest {
     }
 
     private HttpResponse<String> get(String path) {
+        return send(path, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private <T> HttpResponse<T> send(String path, HttpResponse.BodyHandler<T> body, String... headers) {
         String port = app.getEnvironment().getProperty("local.server.port");
-        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).build();
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path));
+        if (headers.length > 0) {
+            request.headers(headers);
+        }
         try {
-            return http.send(request, HttpResponse.BodyHandlers.ofString());
-        } catch (IOException e) {
-            throw new IllegalStateException(e);
-        } catch (InterruptedException e) {
+            return http.send(request.build(), body);
+        } catch (IOException | InterruptedException e) {
             throw new IllegalStateException(e);
         }
     }

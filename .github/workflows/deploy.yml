@@ -16,7 +16,7 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
-  # The two apps deploy independently: a scanner that fails to deploy must not hold back the page.
+  # Runs the database migrations before anything is replaced.
   scanner:
     needs: checks
     runs-on: ubuntu-latest
@@ -27,8 +27,10 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
+  # Only after the scanner, and so its migrations, succeeded. Otherwise it is skipped, and the page
+  # that is up stays.
   web:
-    needs: checks
+    needs: [checks, scanner]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

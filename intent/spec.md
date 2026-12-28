@@ -252,7 +252,7 @@ Describes unusual activity. Not financial advice.   Telegram · GitHub
 - Loading order: open the WebSocket and hold its messages, fetch the list, then apply held messages. A higher revision always wins. On reconnect, use backoff and then `sinceRevision`.
 - Works at 360 px width and with a keyboard, respects reduced motion, and becomes usable within 2.5 s on a mid-range phone over 4G.
 
-The page is public from the first release that has real detections (section 12), replacing today's placeholder. Test events never appear on the public site.
+The page is public from the first release that has real detections (section 12). Test events never appear on the public site.
 
 ## 9. Telegram
 
@@ -312,7 +312,7 @@ At least two machines, rolling deploys, HTTP health check. Shutdown closes WebSo
 
 ### 11.3 Pipeline
 
-`deploy.yml` today runs all tests, then deploys the scanner and the web app independently. Once there are migrations, change it to: run all tests; then migrations; then the scanner; then the web app. Each app deploys only when something it is built from changed. Any failure stops the rest. Only one deploy runs at a time.
+`deploy.yml` runs all tests; then migrations; then the scanner; then the web app. Any failure stops the rest. Only one deploy runs at a time. From build step 5, each app deploys only when something it is built from changed.
 
 ### 11.4 Environments and accounts
 

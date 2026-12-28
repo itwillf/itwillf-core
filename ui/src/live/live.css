@@ -1,12 +1,9 @@
 /* On top of index.css, which holds the brand colours. */
 
-#live { height: 100%; }
-
 .live > * { width: 100%; max-width: 760px; margin-inline: auto; }
-.live header, .live footer { padding-inline: 16px; }
 .live header { gap: 4px 16px; }
 .live h1 {
-  display: block; margin: 0;
+  margin: 0;
   font: 400 32px/1.2 Anton, Impact, 'Arial Narrow', sans-serif;
 }
 .live header .status { display: flex; align-items: center; gap: 8px; color: var(--ink); }
@@ -17,7 +14,6 @@
 .status.up::before { border-color: var(--ink); background: var(--ink); }
 .watching { width: 100%; margin: 0; color: var(--soft); font-size: 14px; }
 
-.live main { justify-content: flex-start; padding-inline: 12px; }
 .live ul { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
 .empty { margin: 48px 0; text-align: center; color: var(--soft); }
 

@@ -31,16 +31,15 @@ Needs JDK 21, Node 22 and a running Docker daemon (the tests start PostgreSQL in
 
 ```sh
 ./gradlew build                 # all modules, all tests, UI bundled into the web jar
-./gradlew :web:bootRun          # page and API on http://localhost:8080
+./gradlew :web:bootTestRun      # page and API on http://localhost:8080, with a throwaway database
 ./gradlew :scanner:bootRun      # scanner, health on http://localhost:8081/actuator/health
 ```
 
-For UI work, run `npm run dev` in `ui/` next to `:web:bootRun`. Vite forwards `/api` and
-`/ws` to port 8080. Add `-PskipUi` to a Gradle build to leave the UI out.
+For UI work, run `npm run dev` in `ui/` next to `:web:bootTestRun`. Vite forwards `/api` and
+`/ws` to port 8080. Add `-PskipUi` to a Gradle build to leave the UI out. `npm run build` makes one
+file of the page, with its script and style inside.
 
-`bootRun` shows the placeholder page. The live page needs `ITWILLF_LIVE=true` and a
-`DATABASE_URL`; the web app in production has neither yet. To see it with made-up events on a
-throwaway database, on http://localhost:8080:
+To see the page with made-up events:
 
 ```sh
 ./gradlew :web:bootTestRun --args='--demo=true'
@@ -48,6 +47,9 @@ throwaway database, on http://localhost:8080:
 
 Without `--demo=true` it starts empty; `POST /test/events` and `POST /test/status` take one
 event or scanner status as JSON. None of this is part of the shipped app.
+
+The web app itself, `:web:bootRun`, shows what a scanner has written to the database. It needs a
+`DATABASE_URL` and does not start without one. It never changes the schema; see below for that.
 
 ### Collecting
 
@@ -120,25 +122,27 @@ In `ui/`: `npm ci`, `npx playwright install chromium` once, then
 
 ## Deploy
 
-Every push to `main` runs all the checks, then deploys both apps to Fly. If a check fails,
-nothing is deployed. Before the scanner is replaced, Fly runs its `migrate` command, and a
-failure stops the scanner's deploy. The `FLY_API_TOKEN` repository secret must cover both apps.
+Every push to `main` runs all the checks, then deploys the scanner and after it the web app to Fly.
+Before the scanner is replaced, Fly runs its `migrate` command. Any failure stops the rest: if a
+check, the migration or the scanner's deploy fails, the web app is not touched. The `FLY_API_TOKEN`
+repository secret must cover both apps.
 
-The scanner collects nothing in production until a Fly Managed Postgres cluster is attached to it.
-This sets its `DATABASE_URL` secret:
+Both apps need the same Fly Managed Postgres cluster. Attaching it sets the `DATABASE_URL` secret:
 
 ```sh
 fly mpg attach <cluster> -a itwillf-scanner
+fly mpg attach <cluster> -a itwillf-web
 ```
 
-Do it before the deploy that needs the database, if you can. Attaching restarts the app without
-running `migrate`, so if you attach later, run the last Deploy workflow run on GitHub again.
+Do it before the deploy that needs the database. Without it the scanner collects nothing, and the
+web app does not start. Attaching restarts the app without running `migrate`, so if you attach
+later, run the last Deploy workflow run on GitHub again.
 
-To deploy by hand:
+To deploy by hand, in this order:
 
 ```sh
-flyctl deploy . -c deploy/fly.web.toml
 flyctl deploy . -c deploy/fly.scanner.toml
+flyctl deploy . -c deploy/fly.web.toml
 ```
 
 ## License
