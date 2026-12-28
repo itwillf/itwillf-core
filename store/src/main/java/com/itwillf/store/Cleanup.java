@@ -49,7 +49,6 @@ public final class Cleanup {
 
     /** Each batch is a transaction of its own, so a failure keeps what was done before it. */
     public Result run(Instant now) {
-        forgetMemory(now.minus(MEMORY_KEPT));
         // Before the events, which would take their revisions with them uncounted.
         int revisions = deleteBefore("event_revision", "at < ?", ROWS_PER_BATCH, now.minus(REVISIONS_KEPT));
         int events = deleteBefore("event", "updated_at < ?", ROWS_PER_BATCH, now.minus(EVENTS_KEPT));
@@ -58,6 +57,8 @@ public final class Cleanup {
                 + deleteBefore("bar_chunk", "bar_seconds = 60 and start_at < ?", BLOCKS_PER_BATCH,
                 now.minus(MINUTE_BARS_KEPT))
                 + deleteBarsForSpace();
+        // Last, so that its failure stops no delete: that would let the database grow.
+        forgetMemory(now.minus(MEMORY_KEPT));
         return new Result(events, revisions, bars);
     }
 
