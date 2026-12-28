@@ -2,6 +2,7 @@ package com.itwillf.store;
 
 import com.itwillf.core.event.EndReason;
 import com.itwillf.core.event.Event;
+import com.itwillf.core.event.TrackedEvent;
 import com.itwillf.core.status.ScannerStatus;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -37,20 +38,35 @@ public final class Publisher {
         return number;
     }
 
+    /** An event to store, with its memory as JSON, or null. */
+    private record Change(Event event, String memory) {
+    }
+
     /** Stores the events, giving each the next revision, and returns them with those revisions. */
     public List<Event> publish(List<Event> events) {
-        if (events.isEmpty()) {
+        return store(events.stream().map(event -> new Change(event, null)).toList());
+    }
+
+    /** Like {@link #publish}, and keeps what {@link EventStore#resumable} needs to go on. */
+    public List<Event> publishTracked(List<TrackedEvent> events) {
+        return store(events.stream()
+                .map(tracked -> new Change(tracked.event(), EventJson.write(tracked.memory())))
+                .toList());
+    }
+
+    private List<Event> store(List<Change> changes) {
+        if (changes.isEmpty()) {
             return List.of();
         }
         return EventStore.inTransaction(dataSource, connection -> {
-            long revision = reserveRevisions(connection, events.size());
-            var published = new ArrayList<Event>(events.size());
-            for (Event event : events) {
-                Event numbered = event.withRevision(revision++);
+            long revision = reserveRevisions(connection, changes.size());
+            var published = new ArrayList<Event>(changes.size());
+            for (Change change : changes) {
+                Event numbered = change.event().withRevision(revision++);
                 String body = EventJson.write(numbered);
                 // Decided before the upsert, which overwrites the phase and level compared against.
                 boolean keep = needsHistory(connection, numbered);
-                upsert(connection, numbered, body);
+                upsert(connection, numbered, body, change.memory());
                 if (keep) {
                     addHistory(connection, numbered, body);
                 }
@@ -128,14 +144,16 @@ public final class Publisher {
         }
     }
 
-    private static void upsert(Connection connection, Event event, String body) throws SQLException {
+    private static void upsert(Connection connection, Event event, String body, String memory)
+            throws SQLException {
         try (var statement = connection.prepareStatement("""
-                insert into event (id, revision, coin, level, phase, started_at, updated_at, on_page, body)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                insert into event (id, revision, coin, level, phase, started_at, updated_at, on_page, body, memory)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)
                 on conflict (id) do update set
                   revision = excluded.revision, coin = excluded.coin, level = excluded.level,
                   phase = excluded.phase, started_at = excluded.started_at,
-                  updated_at = excluded.updated_at, on_page = excluded.on_page, body = excluded.body
+                  updated_at = excluded.updated_at, on_page = excluded.on_page, body = excluded.body,
+                  memory = excluded.memory
                 """)) {
             statement.setObject(1, event.id());
             statement.setLong(2, event.revision());
@@ -146,6 +164,7 @@ public final class Publisher {
             setInstant(statement, 7, event.updatedAt());
             statement.setBoolean(8, event.endReason() != EndReason.MERGED);
             statement.setString(9, body);
+            statement.setString(10, memory);
             statement.executeUpdate();
         }
     }

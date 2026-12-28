@@ -1,7 +1,9 @@
 package com.itwillf.store;
 
+import com.itwillf.core.event.EventMemory;
 import com.itwillf.core.event.Level;
 import com.itwillf.core.event.Phase;
+import com.itwillf.core.event.TrackedEvent;
 import com.itwillf.store.testing.EventSamples;
 import com.itwillf.store.testing.TestDatabase;
 import com.zaxxer.hikari.HikariDataSource;
@@ -11,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -90,6 +93,30 @@ class CleanupTest {
 
         assertEquals("1", query("select count(*) from event"));
         assertEquals("1", query("select count(*) from event_revision"));
+    }
+
+    @Test
+    void forgetsOldMemory() throws SQLException {
+        var publisher = new EventStore(pool).claim();
+        publisher.publishTracked(List.of(
+                tracked(1, Phase.OVER, Duration.ofMinutes(61)),
+                tracked(2, Phase.OVER, Duration.ofMinutes(59)),
+                tracked(3, Phase.BUILDING, Duration.ofMinutes(61))));
+        String revisions = "select string_agg(coin || ':' || revision, ' ' order by coin) from event";
+
+        var result = new Cleanup(pool).run(NOW);
+
+        assertEquals(new Cleanup.Result(0, 0, 0), result);
+        assertEquals("2 3", query("select string_agg(coin, ' ' order by coin) from event where memory is not null"));
+        assertEquals("1:1 2:2 3:3", query(revisions));
+    }
+
+    private static TrackedEvent tracked(int number, Phase phase, Duration ago) {
+        Instant at = NOW.minus(ago);
+        return new TrackedEvent(
+                EventSamples.pump(new UUID(0, number), String.valueOf(number), Level.MOVE, phase, at, at),
+                new EventMemory("ABCUSDT", Map.of("ABCUSDT", 1.0), 1.2, 0, 1_000, 2_000,
+                        EventMemory.NOT_INTERRUPTED, Map.of(), 1, 2, EventMemory.NOT_PAST_START, null, null));
     }
 
     @Test
