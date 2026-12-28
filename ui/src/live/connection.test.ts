@@ -193,6 +193,40 @@ test('a computer that slept reloads the list, whatever the old socket still deli
   expect(t.ids()).toEqual(['new'])
 })
 
+test('events that arrive during a reload count only above the revision of its list', async () => {
+  const t = setUp()
+  t.socket().receive(hello(90))
+  await t.answer(reply(90, [event('kept', 80)]))
+  t.socket().onclose?.()
+  await greetAfter(t, 5 * 60_000 + 1, 95)
+  expect(t.fetches[1].query).toBe('limit=50')
+
+  t.socket().receive(push(event('below', 96)))
+  t.socket().receive(push(event('kept', 97, { phase: 'fading' })))
+  t.socket().receive(push(event('above', 99)))
+  // Without the first one, which was merged away by then.
+  await t.answer(reply(98, [event('kept', 98, { phase: 'over' })]))
+  expect(t.fetches[2].query).toBe('sinceRevision=98')
+  await t.answer(reply(98, []))
+
+  expect(t.ids()).toEqual(['above', 'kept'])
+  expect(visibleEvents(t.seen.state!)[1].phase).toBe('over')
+  expect(t.seen.state?.revision).toBe(99)
+})
+
+test('a list that was asked for before a sleep is as old as the sleep', async () => {
+  const t = setUp()
+  t.socket().receive(hello(3))
+  vi.setSystemTime(Date.now() + 3_600_000) // timers do not run in a sleep
+  await t.answer(reply(3, [event('lost', 3)]))
+
+  t.socket().receive({ type: 'status', status })
+  expect(t.seen.connected).toBe(false)
+  await greetAfter(t, 0, 4)
+
+  expect(t.fetches[1].query).toBe('limit=50')
+})
+
 test('a reload that did not finish is done again', async () => {
   const t = setUp()
   t.socket().receive(hello(90))

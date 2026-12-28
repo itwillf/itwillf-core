@@ -140,6 +140,8 @@ export class LiveConnection {
   private async load(socket: WebSocket, helloRevision: number): Promise<void> {
     try {
       const anew = this.isOutdated()
+      // Before the fetch, because the computer may sleep while it waits for the answer.
+      const askedAt = Date.now()
       let reply = await this.fetchList(anew ? 'limit=50' : this.changes())
       if (socket !== this.socket) {
         return
@@ -148,7 +150,7 @@ export class LiveConnection {
       // restored and its revision have passed the page's again, which no reply would tell.
       let state = applyReply(this.state, anew ? { ...reply, reset: true } : reply)
       if (anew) {
-        this.currentAt = Date.now()
+        this.currentAt = askedAt
       }
       // The list may come from a web machine other than the one holding the socket. One that is
       // behind leaves a gap the socket will not fill; one that has not yet noticed a restored
@@ -170,7 +172,7 @@ export class LiveConnection {
       this.state = this.held.reduce(applyEvent, state)
       this.held = []
       this.synced = true
-      this.currentAt = Date.now()
+      this.currentAt = askedAt
       this.failures = 0
       this.changed()
     } catch {

@@ -43,7 +43,8 @@ export function onePage(): Plugin {
 
 /**
  * Writes the s of every <script and </script in the code as an escape, which means the same to
- * JavaScript, so that the HTML around it does not end the script there.
+ * JavaScript, so that the HTML around it does not end the script there. The exception is a
+ * String.raw template, which would show the escape as it is: do not write such a tag in one.
  */
 function withoutTags(code: string): string {
   return code.replace(/(<\/?)(s)(?=cript)/gi, (_, start: string, s: string) => `${start}\\u00${s === 's' ? '73' : '53'}`)
