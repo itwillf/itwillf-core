@@ -6,7 +6,7 @@ import java.sql.SQLTransientConnectionException;
 import java.util.List;
 
 /** Failures in words for the log. */
-final class Failures {
+public final class Failures {
 
     /** Classes of SQLState: connection, operator intervention, resources, serialization. */
     private static final List<String> PASSING = List.of("08", "57", "53", "40");
@@ -15,7 +15,7 @@ final class Failures {
     }
 
     /** Leaves out what a database says, because that can name its address or quote what was stored. */
-    static String describe(Throwable failure) {
+    public static String describe(Throwable failure) {
         if (failure instanceof StoreException && failure.getCause() != null) {
             Throwable cause = failure.getCause();
             while (cause.getCause() != null) {
@@ -44,7 +44,7 @@ final class Failures {
     }
 
     /** What an exchange sends is untrusted: no control characters or broken surrogates in the log. */
-    static String printable(String text) {
+    public static String printable(String text) {
         return text.replaceAll("\\p{C}", "?");
     }
 }

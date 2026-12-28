@@ -2,6 +2,7 @@ package com.itwillf.core.detect;
 
 import com.itwillf.core.detect.CoinTable.Reference;
 import com.itwillf.core.market.Instrument;
+import com.itwillf.core.market.Median;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -90,6 +91,11 @@ final class CoinSurvey {
 
     /** The median of each number over the liquid coins that have a day of their own. */
     private void findTypical(Collection<WatchedPair> liquid, long nowMs) {
+        List<WatchedPair> needy = pairs.values().stream()
+                .filter(pair -> pair.needsTypical(nowMs)).toList();
+        if (needy.isEmpty()) {
+            return;
+        }
         for (int i = 0; i < typical.length; i++) {
             List<Normal> normals = new ArrayList<>(liquid.size());
             for (WatchedPair pair : liquid) {
@@ -104,14 +110,10 @@ final class CoinSurvey {
                     median(normals, Normal::typicalLog),
                     median(normals, Normal::volumeSpread));
         }
-        for (WatchedPair pair : pairs.values()) {
-            if (pair.needsTypical(nowMs)) {
-                pair.blend(typical, nowMs);
-            }
-        }
+        needy.forEach(pair -> pair.blend(nowMs));
     }
 
     private static double median(List<Normal> normals, ToDoubleFunction<Normal> number) {
-        return Market.medianOf(normals.stream().mapToDouble(number).toArray(), normals.size());
+        return Median.of(normals.stream().mapToDouble(number).toArray(), normals.size());
     }
 }

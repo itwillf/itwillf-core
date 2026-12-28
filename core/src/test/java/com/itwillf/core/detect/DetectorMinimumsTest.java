@@ -78,6 +78,22 @@ class DetectorMinimumsTest {
     }
 
     @Test
+    void volumeFactor() {
+        DetectionSettings usual = with(TestSettings.DEFAULT.windows().getFirst(), 250_000, 25_000, 2);
+        DetectionSettings doubled = new DetectionSettings(usual.windows(), 250_000, 25_000, 10, 5, 0.6,
+                2, 2, 6, 12, usual.busyPeriods());
+        Detection once = run(usual, X, 1_000, 0.011, 10_000, 1).getLast();
+        Detection twice = run(doubled, X, 1_000, 0.011, 10_000, 1).getLast();
+
+        assertTrue(once.price() && once.volume());
+        assertEquals(once.multiple(), twice.multiple());
+        assertEquals(once.priceScore(), twice.priceScore());
+        assertEquals(2 * once.volumeScore(), twice.volumeScore(), 1e-9);
+        assertEquals(0.8 * (Math.max(twice.priceScore(), twice.volumeScore())
+                + Math.min(twice.priceScore(), twice.volumeScore()) / 2), twice.strength(), 1e-9);
+    }
+
+    @Test
     void differenceOfATracker() {
         // BTC gains 3% within the same seconds.
         for (double difference : new double[] {0.0085, 0.0115}) {
@@ -96,7 +112,7 @@ class DetectorMinimumsTest {
     void confirmation() {
         DetectionSettings d = TestSettings.DEFAULT;
         for (int confirm : new int[] {0, 2, 5}) {
-            TradingFloor floor = floor(new DetectionSettings(d.windows(), 250_000, 25_000, 10, 5, 0.6,
+            TradingFloor floor = floor(new DetectionSettings(d.windows(), 250_000, 25_000, 10, 5, 0.6, 1,
                     confirm, 6, 12, d.busyPeriods()), X, 5_000);
             floor.script(X, i -> bar(i < 5 ? 1 : 1.05, 5_000));
 
@@ -158,7 +174,7 @@ class DetectorMinimumsTest {
                                           int confirm) {
         DetectionSettings d = TestSettings.DEFAULT;
         return new DetectionSettings(List.of(window), dayVolume, windowVolume, d.minWindowTrades(),
-                d.minVolumeMultiple(), d.volumeFloor(), confirm, d.pageBar(), d.alertBar(),
+                d.minVolumeMultiple(), d.volumeFloor(), d.volumeFactor(), confirm, d.pageBar(), d.alertBar(),
                 d.busyPeriods());
     }
 

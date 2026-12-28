@@ -33,6 +33,9 @@ final class PairHistory {
     private static final double P95_OF_NORMAL = 1.96;
     private static final double DEVIATION_FACTOR = 1.4826;
 
+    /** Used again each time, since this is called often and new memory is slow. */
+    private static final ThreadLocal<Windows> WINDOWS = ThreadLocal.withInitial(Windows::new);
+
     private final Instrument pair;
     private final Bars tens = new Bars(TEN_MS, KEPT_MINUTES * TENS_PER_MINUTE);
     private final Bars minutes = new Bars(MINUTE_MS, KEPT_MINUTES);
@@ -97,13 +100,14 @@ final class PairHistory {
      * not call it every second for every pair.
      */
     double volume24h(long nowMs) {
+        long from = minutes.start(nowMs - DAY_MS);
         long to = minutes.end(nowMs);
         double sum = 0;
-        for (long index = minutes.start(nowMs - DAY_MS); index < to; index++) {
-            float volume = minutes.volume[minutes.slot(index)];
-            if (volume > 0) {
-                sum += volume;
-            }
+        int slot = minutes.slot(from);
+        for (long index = from; index < to; index++) {
+            float volume = minutes.volume[slot];
+            sum += volume > 0 ? volume : 0;
+            slot = slot + 1 == minutes.size ? 0 : slot + 1;
         }
         return sum;
     }
@@ -165,63 +169,138 @@ final class PairHistory {
         // Windows start at multiples of their length, so that a later look finds the same ones.
         long from = Math.ceilDiv(bars.start(fromMs), length) * length;
         int count = (int) Math.max(0, (bars.end(toMs) - from) / length);
-        float[] volumes = new float[count];
-        Histogram changes = new Histogram(Histogram.CHANGES);
-        int known = 0;
-        double total = 0;
+        Windows windows = WINDOWS.get();
+        windows.clear(count);
         float before = bars.lastPriceBefore(from);
-        int slot = bars.slot(from);
-        for (int window = 0; window < count; window++) {
-            float first = 0;
-            int firstBar = 0;
-            int lastBar = 0;
-            float last = before;
-            double volume = 0;
-            for (int bar = 0; bar < length; bar++) {
-                float price = bars.price[slot];
-                float traded = bars.volume[slot];
-                slot = slot + 1 == bars.size ? 0 : slot + 1;
-                volume += traded;
-                if (price > 0) {
-                    if (first == 0) {
-                        first = price;
-                        firstBar = bar;
+        if (before > 0 && bars.known(from, count * length) == count * length) {
+            windows.addKnown(bars, from, count, length, before);
+        } else {
+            windows.add(bars, from, count, length, before);
+        }
+        return windows.normal();
+    }
+
+    /** Collects what windows in a row traded and by how much their prices changed. */
+    private static final class Windows {
+        private final Histogram changes = new Histogram(Histogram.CHANGES);
+        private final Histogram multiples = new Histogram(Histogram.MULTIPLES);
+        /** Of the windows that traded, or of any others. */
+        private double[] volumes = new double[0];
+        /** The price before the first of them, and the last one of each. */
+        private float[] prices = new float[1];
+        private int size;
+        /** The known windows without trades that are not in {@code volumes}. */
+        private int quiet;
+
+        /** Makes room for this many windows. */
+        void clear(int most) {
+            if (volumes.length < most) {
+                volumes = new double[most];
+                prices = new float[most + 1];
+            }
+            size = 0;
+            quiet = 0;
+            changes.clear();
+            multiples.clear();
+        }
+
+        void add(Bars bars, long from, int count, int length, float priceBefore) {
+            float before = priceBefore;
+            int slot = bars.slot(from);
+            for (int window = 0; window < count; window++) {
+                float first = 0;
+                int firstBar = 0;
+                int lastBar = 0;
+                float last = before;
+                double volume = 0;
+                for (int bar = 0; bar < length; bar++) {
+                    float price = bars.price[slot];
+                    float traded = bars.volume[slot];
+                    slot = slot + 1 == bars.size ? 0 : slot + 1;
+                    volume += traded;
+                    if (price > 0) {
+                        if (first == 0) {
+                            first = price;
+                            firstBar = bar;
+                        }
+                        last = price;
+                        lastBar = bar;
+                    } else if (Float.isNaN(traded)) {
+                        last = 0;
                     }
-                    last = price;
-                    lastBar = bar;
-                } else if (Float.isNaN(traded)) {
-                    last = 0;
                 }
-            }
-            if (!Double.isNaN(volume)) {
-                volumes[known++] = (float) volume;
-                total += volume;
-                if (first == 0) {
-                    changes.add(0);
-                } else if (before > 0) {
-                    changes.add(Math.abs((double) last / before - 1));
-                } else if (lastBar > firstBar) {
-                    // Something unknown lies before the window. Its first trade is not kept, but
-                    // the last one of its first bar is close. Within one bar nothing can be told.
-                    changes.add(Math.abs((double) last / first - 1));
+                if (!Double.isNaN(volume)) {
+                    volumes[size++] = volume;
+                    if (first == 0) {
+                        changes.add(0);
+                    } else if (before > 0) {
+                        changes.add(Math.abs((double) last / before - 1));
+                    } else if (lastBar > firstBar) {
+                        // Something unknown lies before the window. Its first trade is not kept, but
+                        // the last one of its first bar is close. Within one bar nothing can be told.
+                        changes.add(Math.abs((double) last / first - 1));
+                    }
                 }
+                before = last;
             }
-            before = last;
         }
-        if (known < MIN_WINDOWS) {
-            return null;
+
+        /**
+         * The same where every bar and the price before are known, as usual, but faster.
+         * It has no branch on whether a bar traded: that is as good as random, and a processor that
+         * guesses wrong loses more time than all the rest takes. The normals are most of the work of
+         * the detection.
+         */
+        void addKnown(Bars bars, long from, int count, int length, float priceBefore) {
+            prices[0] = priceBefore;
+            int price = Float.floatToRawIntBits(priceBefore);
+            int slot = bars.slot(from);
+            for (int window = 0; window < count; window++) {
+                int traded = 0;
+                double volume = 0;
+                for (int bar = 0; bar < length; bar++) {
+                    int next = Float.floatToRawIntBits(bars.price[slot]);
+                    // All ones if there is a price, and otherwise 0.
+                    int isPrice = -next >> 31;
+                    price = next & isPrice | price & ~isPrice;
+                    traded |= isPrice;
+                    volume += bars.volume[slot];
+                    slot = slot + 1 == bars.size ? 0 : slot + 1;
+                }
+                // The next window overwrites these if this one did not trade.
+                volumes[size] = volume;
+                prices[size + 1] = Float.intBitsToFloat(price);
+                size -= traded;
+            }
+            for (int i = 0; i < size; i++) {
+                changes.add(Math.abs((double) prices[i + 1] / prices[i] - 1));
+            }
+            quiet = count - size;
+            changes.add(0, quiet);
         }
-        double priceSpread = Math.max(changes.quantile(0.5) / MEDIAN_OF_NORMAL,
-                changes.quantile(0.95) / P95_OF_NORMAL);
-        double usual = total / known;
-        Histogram multiples = new Histogram(Histogram.MULTIPLES);
-        double scale = usual > 0 ? 1 / usual : 0;
-        for (int i = 0; i < known; i++) {
-            multiples.add(volumes[i] * scale);
+
+        /** Null if too few windows are known. */
+        Normal normal() {
+            int known = size + quiet;
+            if (known < MIN_WINDOWS) {
+                return null;
+            }
+            double total = 0;
+            for (int i = 0; i < size; i++) {
+                total += volumes[i];
+            }
+            double priceSpread = Math.max(changes.quantile(0.5) / MEDIAN_OF_NORMAL,
+                    changes.quantile(0.95) / P95_OF_NORMAL);
+            double usual = total / known;
+            double scale = usual > 0 ? 1 / usual : 0;
+            for (int i = 0; i < size; i++) {
+                multiples.add((float) volumes[i] * scale);
+            }
+            multiples.add(0, quiet);
+            double typicalLog = Math.log(multiples.quantile(0.5));
+            return new Normal(priceSpread, usual, typicalLog,
+                    DEVIATION_FACTOR * multiples.medianLogDeviation(typicalLog));
         }
-        double typicalLog = Math.log(multiples.quantile(0.5));
-        return new Normal(priceSpread, usual, typicalLog,
-                DEVIATION_FACTOR * multiples.medianLogDeviation(typicalLog));
     }
 
     /** The latest bars of one length, in a ring. A bar's index is its start ÷ its length. */
@@ -234,6 +313,8 @@ final class PairHistory {
         final float[] volume;
         /** The index after the newest bar. */
         private long end;
+        /** Every bar after this one is known, and maybe this one by now. */
+        private long lastUnknown = Long.MIN_VALUE;
 
         Bars(int barMs, int size) {
             this.barMs = barMs;
@@ -262,12 +343,24 @@ final class PairHistory {
         }
 
         int known(long fromMs, long toMs) {
-            long to = end(toMs);
+            long from = start(fromMs);
+            return known(from, (int) Math.max(0, end(toMs) - from));
+        }
+
+        /** Of this many kept bars from this index on. */
+        private int known(long from, int count) {
+            if (from > lastUnknown) {
+                return count;
+            }
+            int first = slot(from);
+            int beforeWrap = Math.min(count, size - first);
+            return knownSlots(first, first + beforeWrap) + knownSlots(0, count - beforeWrap);
+        }
+
+        private int knownSlots(int fromSlot, int toSlot) {
             int known = 0;
-            for (long index = start(fromMs); index < to; index++) {
-                if (!Float.isNaN(volume[slot(index)])) {
-                    known++;
-                }
+            for (int slot = fromSlot; slot < toSlot; slot++) {
+                known += Float.isNaN(volume[slot]) ? 0 : 1;
             }
             return known;
         }
@@ -279,6 +372,9 @@ final class PairHistory {
             if (index >= end) {
                 for (long skipped = Math.max(end, index + 1 - size); skipped <= index; skipped++) {
                     clear(slot(skipped));
+                }
+                if (index > end) {
+                    lastUnknown = index - 1;
                 }
                 end = index + 1;
             }
@@ -294,6 +390,7 @@ final class PairHistory {
         void forget(long index) {
             if (isKnown(index)) {
                 clear(slot(index));
+                lastUnknown = Math.max(lastUnknown, index);
             }
         }
 
@@ -330,20 +427,35 @@ final class PairHistory {
 
         private final Scale scale;
         private final int[] counts = new int[BUCKETS];
-        private int size;
 
         Histogram(Scale scale) {
             this.scale = scale;
         }
 
+        void clear() {
+            Arrays.fill(counts, 0);
+        }
+
+        /** @param value not negative */
         void add(double value) {
-            counts[scale.bucket(value)]++;
-            size++;
+            add(value, 1);
+        }
+
+        void add(double value, int times) {
+            counts[scale.bucket(value)] += times;
+        }
+
+        private int size() {
+            int size = 0;
+            for (int count : counts) {
+                size += count;
+            }
+            return size;
         }
 
         /** Interpolated within its bucket. */
         double quantile(double share) {
-            double rank = share * size;
+            double rank = share * size();
             int below = 0;
             int bucket = 0;
             while (bucket < BUCKETS - 1 && below + counts[bucket] < rank) {
@@ -365,6 +477,7 @@ final class PairHistory {
                 above++;
             }
             int below = above - 1;
+            int size = size();
             double distance = 0;
             int within = 0;
             // Takes in the nearest bucket on either side until half of the values are in.
@@ -386,13 +499,15 @@ final class PairHistory {
         private static final class Scale {
             final double floor;
             /** The upper bits of {@code min}. */
-            private final long offset;
+            private final int offset;
+            private final long floorBits;
             /** The logarithm of the middle of each bucket. */
             final double[] logs = new double[BUCKETS];
 
             Scale(double min, double floor) {
                 this.floor = floor;
-                offset = Double.doubleToRawLongBits(min) >>> SHIFT;
+                floorBits = Double.doubleToRawLongBits(floor);
+                offset = (int) (Double.doubleToRawLongBits(min) >>> SHIFT);
                 logs[0] = Math.log(floor);
                 for (int bucket = 1; bucket < BUCKETS; bucket++) {
                     logs[bucket] = Math.max(logs[0],
@@ -400,16 +515,16 @@ final class PairHistory {
                 }
             }
 
+            /** Without a branch, too. The bits of positive numbers have the same order as they. */
             int bucket(double value) {
-                if (value <= floor) {
-                    return 0;
-                }
-                long bucket = (Double.doubleToRawLongBits(value) >>> SHIFT) - offset;
-                return (int) Math.clamp(bucket, 0, BUCKETS - 1);
+                long bits = Double.doubleToRawLongBits(value);
+                int isAboveFloor = (int) (floorBits - bits >> 63);
+                int bucket = Math.min((int) (bits >>> SHIFT) - offset, BUCKETS - 1);
+                return Math.max(bucket, 0) & isAboveFloor;
             }
 
             double lowEnd(int bucket) {
-                return Double.longBitsToDouble((bucket + offset) << SHIFT);
+                return Double.longBitsToDouble((long) (bucket + offset) << SHIFT);
             }
         }
     }

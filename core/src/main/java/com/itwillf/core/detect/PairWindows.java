@@ -11,20 +11,34 @@ final class PairWindows {
 
     /** 6 minutes, and one second before them for the price and the sums at their start. */
     private static final int SECONDS = 6 * 60 + 2;
+    /** A power of two, because finding a slot is most of what is done here. */
+    private static final int SLOTS = 512;
     private static final long NONE = Long.MIN_VALUE;
 
+    /**
+     * The numbers of a second are next to each other in {@link #numbers}, so that reading them
+     * takes one access to memory instead of six. With thousands of pairs that is what takes time.
+     */
+    private static final int NUMBERS = 6;
     /** The price of the first trade; 0 without one, NaN if the second is unknown. */
-    private final float[] open = new float[SECONDS];
+    private static final int OPEN = 0;
     /** The last price until the end of the second; NaN if something unknown came after it. */
-    private final double[] close = new double[SECONDS];
-    /** The last price of the second that traded before the one that {@code close} is from. */
-    private final float[] before = new float[SECONDS];
-    private final double[] volume = new double[SECONDS];
-    private final double[] buyVolume = new double[SECONDS];
-    private final int[] trades = new int[SECONDS];
+    private static final int CLOSE = 1;
+    /** The last price of the second that traded before the one that {@code CLOSE} is from. */
+    private static final int BEFORE = 2;
+    private static final int VOLUME = 3;
+    private static final int BUY_VOLUME = 4;
+    private static final int TRADES = 5;
+
+    private final double[] numbers = new double[SLOTS * NUMBERS];
     /** Nothing before this second is known. */
     private long first = NONE;
     private long last = NONE;
+    /**
+     * The newest second that is written. Those from there to {@code last} are known and had no
+     * trades. As most pairs trade rarely, they are only written once somebody asks.
+     */
+    private long written = NONE;
     /** The latest second that is unknown. Usually older than any range that is asked for. */
     private long lastUnknown = NONE;
 
@@ -44,50 +58,70 @@ final class PairWindows {
         while (last + 1 < second) {
             append(null);
         }
-        append(bar);
+        if (bar != null && bar.trades() == 0) {
+            last = second;
+        } else {
+            append(bar);
+        }
         return true;
+    }
+
+    /** Writes the quiet seconds. */
+    private void write() {
+        int from = slot(written);
+        // Older ones are not kept.
+        for (long second = Math.max(written + 1, last - SECONDS); second <= last; second++) {
+            int to = slot(second);
+            System.arraycopy(numbers, from, numbers, to, NUMBERS);
+            numbers[to + OPEN] = 0;
+            from = to;
+        }
+        written = last;
     }
 
     private void startAt(long second) {
         first = second;
         last = second - 1;
+        written = last;
         lastUnknown = last;
         int slot = slot(last);
-        open[slot] = Float.NaN;
-        close[slot] = Double.NaN;
-        before[slot] = Float.NaN;
-        volume[slot] = 0;
-        buyVolume[slot] = 0;
-        trades[slot] = 0;
+        numbers[slot + OPEN] = Double.NaN;
+        numbers[slot + CLOSE] = Double.NaN;
+        numbers[slot + BEFORE] = Double.NaN;
+        numbers[slot + VOLUME] = 0;
+        numbers[slot + BUY_VOLUME] = 0;
+        numbers[slot + TRADES] = 0;
     }
 
     private void append(Bar bar) {
+        write();
         int from = slot(last);
         int to = slot(++last);
+        written = last;
         if (bar == null) {
-            open[to] = Float.NaN;
+            numbers[to + OPEN] = Double.NaN;
             lastUnknown = last;
             bar = Bar.NONE;
         } else {
-            open[to] = (float) bar.open();
+            numbers[to + OPEN] = bar.open();
         }
-        close[to] = bar.close();
-        volume[to] = volume[from] + bar.buyVolume() + bar.sellVolume();
-        buyVolume[to] = buyVolume[from] + bar.buyVolume();
-        trades[to] = trades[from] + bar.trades();
+        numbers[to + CLOSE] = bar.close();
+        numbers[to + VOLUME] = numbers[from + VOLUME] + bar.buyVolume() + bar.sellVolume();
+        numbers[to + BUY_VOLUME] = numbers[from + BUY_VOLUME] + bar.buyVolume();
+        numbers[to + TRADES] = numbers[from + TRADES] + bar.trades();
         carryPrice(from, to);
     }
 
     /** Takes over the price of the second before, unless this one has its own or is unknown. */
     private void carryPrice(int from, int to) {
-        if (open[to] > 0) {
-            before[to] = (float) close[from];
-        } else if (open[to] == 0) {
-            close[to] = close[from];
-            before[to] = before[from];
+        if (numbers[to + OPEN] > 0) {
+            numbers[to + BEFORE] = numbers[from + CLOSE];
+        } else if (numbers[to + OPEN] == 0) {
+            numbers[to + CLOSE] = numbers[from + CLOSE];
+            numbers[to + BEFORE] = numbers[from + BEFORE];
         } else {
-            close[to] = Double.NaN;
-            before[to] = Float.NaN;
+            numbers[to + CLOSE] = Double.NaN;
+            numbers[to + BEFORE] = Double.NaN;
         }
     }
 
@@ -96,25 +130,26 @@ final class PairWindows {
         if (last == NONE || second > last) {
             return;
         }
+        write();
         lastUnknown = Math.max(lastUnknown, second);
         long oldest = oldest();
         long from = Math.max(second, oldest);
         if (second < oldest) {
             // When the price at the oldest second was made is not known any more.
             int slot = slot(oldest - 1);
-            close[slot] = Double.NaN;
-            before[slot] = Float.NaN;
+            numbers[slot + CLOSE] = Double.NaN;
+            numbers[slot + BEFORE] = Double.NaN;
         } else {
             int slot = slot(second);
             int previous = slot(second - 1);
-            double lostVolume = volume[slot] - volume[previous];
-            double lostBuys = buyVolume[slot] - buyVolume[previous];
-            int lostTrades = trades[slot] - trades[previous];
-            open[slot] = Float.NaN;
+            double lostVolume = numbers[slot + VOLUME] - numbers[previous + VOLUME];
+            double lostBuys = numbers[slot + BUY_VOLUME] - numbers[previous + BUY_VOLUME];
+            double lostTrades = numbers[slot + TRADES] - numbers[previous + TRADES];
+            numbers[slot + OPEN] = Double.NaN;
             for (long later = second; later <= last; later++) {
-                volume[slot(later)] -= lostVolume;
-                buyVolume[slot(later)] -= lostBuys;
-                trades[slot(later)] -= lostTrades;
+                numbers[slot(later) + VOLUME] -= lostVolume;
+                numbers[slot(later) + BUY_VOLUME] -= lostBuys;
+                numbers[slot(later) + TRADES] -= lostTrades;
             }
         }
         for (long later = from; later <= last; later++) {
@@ -142,7 +177,7 @@ final class PairWindows {
         }
         if (lastUnknown >= from) {
             for (long second = from; second < end; second++) {
-                if (Float.isNaN(open[slot(second)])) {
+                if (Double.isNaN(at(second, OPEN))) {
                     return false;
                 }
             }
@@ -152,15 +187,15 @@ final class PairWindows {
 
     /** Of a known range, as the next two. */
     double volume(long from, long end) {
-        return volume[slot(end - 1)] - volume[slot(from - 1)];
+        return at(end - 1, VOLUME) - at(from - 1, VOLUME);
     }
 
     double buyVolume(long from, long end) {
-        return buyVolume[slot(end - 1)] - buyVolume[slot(from - 1)];
+        return at(end - 1, BUY_VOLUME) - at(from - 1, BUY_VOLUME);
     }
 
     int trades(long from, long end) {
-        return trades[slot(end - 1)] - trades[slot(from - 1)];
+        return (int) (at(end - 1, TRADES) - at(from - 1, TRADES));
     }
 
     /** What is known of the volume from this second on, as far back as is kept. */
@@ -171,7 +206,7 @@ final class PairWindows {
     /** At the end of this second; NaN if not known. */
     double price(long second) {
         return last == NONE || second > last || second < oldest() - 1
-                ? Double.NaN : close[slot(second)];
+                ? Double.NaN : at(second, CLOSE);
     }
 
     /** Between the ends of a known range, as a fraction; NaN if it never traded. */
@@ -184,7 +219,7 @@ final class PairWindows {
      * range, the price of the first trade in it.
      */
     double startPrice(long from, long end) {
-        double price = close[slot(from - 1)];
+        double price = at(from - 1, CLOSE);
         return Double.isNaN(price) ? firstPrice(from, end) : price;
     }
 
@@ -193,29 +228,36 @@ final class PairWindows {
      * far smaller from here, that price was a stray one.
      */
     double otherStartPrice(long from, long end) {
-        int slot = slot(from - 1);
-        if (Double.isNaN(close[slot])) {
+        if (Double.isNaN(at(from - 1, CLOSE))) {
             double price = firstPrice(firstTraded(from, end) + 1, end);
-            return Double.isNaN(price) ? close[slot(end - 1)] : price;
+            return Double.isNaN(price) ? at(end - 1, CLOSE) : price;
         }
-        return Float.isNaN(before[slot]) ? firstPrice(from, end) : before[slot];
+        double before = at(from - 1, BEFORE);
+        return Double.isNaN(before) ? firstPrice(from, end) : before;
     }
 
     private double firstPrice(long from, long end) {
         long second = firstTraded(from, end);
-        return second < end ? open[slot(second)] : Double.NaN;
+        return second < end ? at(second, OPEN) : Double.NaN;
     }
 
     /** {@code end} if there is none. */
     private long firstTraded(long from, long end) {
         long second = from;
-        while (second < end && !(open[slot(second)] > 0)) {
+        while (second < end && !(at(second, OPEN) > 0)) {
             second++;
         }
         return second;
     }
 
+    private double at(long second, int number) {
+        if (written < last) {
+            write();
+        }
+        return numbers[slot(second) + number];
+    }
+
     private static int slot(long second) {
-        return (int) Math.floorMod(second, (long) SECONDS);
+        return ((int) second & (SLOTS - 1)) * NUMBERS;
     }
 }

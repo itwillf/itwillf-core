@@ -11,6 +11,8 @@ import java.util.List;
  * @param minWindowTrades   and in how many trades
  * @param minVolumeMultiple how many times the usual volume a volume detection needs
  * @param volumeFloor       the least spread that a volume score is divided by
+ * @param volumeFactor      scales a volume score to a price score, before the two are combined.
+ *                          Volume counts by its logarithm, so that its scores are low otherwise
  * @param confirmSeconds    how much later a detection must still be true; 0 turns this off. Less
  *                          than 2 is only for replay from a single connection: live ones are up to
  *                          a second apart, which looks like a move until the later one catches up
@@ -19,8 +21,8 @@ import java.util.List;
  */
 public record DetectionSettings(List<Window> windows, double minDayVolumeUsd,
                                 double minWindowVolumeUsd, int minWindowTrades,
-                                double minVolumeMultiple, double volumeFloor, int confirmSeconds,
-                                double pageBar, double alertBar, BusyPeriods busyPeriods) {
+                                double minVolumeMultiple, double volumeFloor, double volumeFactor,
+                                int confirmSeconds, double pageBar, double alertBar, BusyPeriods busyPeriods) {
 
     public DetectionSettings {
         windows = List.copyOf(windows);
@@ -32,10 +34,22 @@ public record DetectionSettings(List<Window> windows, double minDayVolumeUsd,
         require(minWindowTrades >= 0, "minWindowTrades");
         require(minVolumeMultiple > 0, "minVolumeMultiple");
         require(volumeFloor > 0, "volumeFloor");
+        require(volumeFactor > 0, "volumeFactor");
         require(confirmSeconds >= 0, "confirmSeconds");
         require(pageBar > 0, "pageBar");
         require(alertBar >= pageBar, "alertBar is below pageBar");
         require(busyPeriods != null, "no busyPeriods");
+    }
+
+    /**
+     * For a replay of bars of this length: without the windows that they cannot fill, and without
+     * the confirmation, since a bar is played as a single second.
+     */
+    public DetectionSettings forBars(int barSeconds) {
+        return new DetectionSettings(
+                windows.stream().filter(window -> window.seconds() >= barSeconds).toList(),
+                minDayVolumeUsd, minWindowVolumeUsd, minWindowTrades, minVolumeMultiple,
+                volumeFloor, volumeFactor, 0, pageBar, alertBar, busyPeriods);
     }
 
     /**

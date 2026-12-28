@@ -2,6 +2,7 @@ package com.itwillf.core.event;
 
 import com.itwillf.core.detect.Prices;
 import com.itwillf.core.market.Instrument;
+import com.itwillf.core.market.Median;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -16,7 +17,9 @@ final class MarketSince {
 
     private final Map<String, Double> atStart;
     /** The pairs that those prices are of. After a restart, the coins' largest dollar pairs. */
-    private final Map<String, Instrument> pairs = new HashMap<>();
+    private final Instrument[] pairs;
+    private final String[] coins;
+    private final double[] startPrices;
     /** Null as long as nothing is known. */
     private Market changes;
 
@@ -24,6 +27,9 @@ final class MarketSince {
     MarketSince(Map<String, Double> atStart, Market changes) {
         this.atStart = Map.copyOf(atStart);
         this.changes = changes;
+        coins = this.atStart.keySet().toArray(String[]::new);
+        startPrices = Arrays.stream(coins).mapToDouble(this.atStart::get).toArray();
+        pairs = new Instrument[coins.length];
     }
 
     static MarketSince start(long startMs, Prices prices) {
@@ -40,7 +46,7 @@ final class MarketSince {
             }
         }
         MarketSince market = new MarketSince(atStart, null);
-        atStart.keySet().forEach(coin -> market.pairs.put(coin, liquid.get(coin)));
+        Arrays.setAll(market.pairs, i -> liquid.get(market.coins[i]));
         return market;
     }
 
@@ -51,34 +57,30 @@ final class MarketSince {
     /** A number that is not known now stays as it was. */
     Market changes(Prices prices) {
         Map<String, Instrument> liquid = prices.liquid();
-        double[] ofCoins = new double[atStart.size()];
+        double[] ofCoins = new double[coins.length];
         int known = 0;
         Double btc = changes == null ? null : changes.btcChangePct();
         Double eth = changes == null ? null : changes.ethChangePct();
-        for (Map.Entry<String, Double> start : atStart.entrySet()) {
-            String coin = start.getKey();
-            Instrument pair = pairs.computeIfAbsent(coin, liquid::get);
-            double change = pair == null
-                    ? Double.NaN : 100 * (prices.price(pair) / start.getValue() - 1);
+        for (int i = 0; i < coins.length; i++) {
+            if (pairs[i] == null) {
+                pairs[i] = liquid.get(coins[i]);
+            }
+            double change = pairs[i] == null
+                    ? Double.NaN : 100 * (prices.price(pairs[i]) / startPrices[i] - 1);
             if (Double.isNaN(change)) {
                 continue;
             }
-            switch (coin) {
+            switch (coins[i]) {
                 case BTC -> btc = change;
                 case ETH -> eth = change;
                 default -> ofCoins[known++] = change;
             }
         }
-        Double median = known > 0 ? Double.valueOf(median(ofCoins, known))
+        Double median = known > 0 ? Double.valueOf(Median.of(ofCoins, known))
                 : changes == null ? null : changes.medianChangePct();
         if (median != null || btc != null || eth != null) {
             changes = new Market(median, btc, eth);
         }
         return changes;
-    }
-
-    private static double median(double[] values, int count) {
-        Arrays.sort(values, 0, count);
-        return (values[(count - 1) / 2] + values[count / 2]) / 2;
     }
 }

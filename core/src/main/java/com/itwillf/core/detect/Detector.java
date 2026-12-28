@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 /**
  * Finds the pairs of one exchange that move or trade unusually, compared with their own past day
@@ -34,6 +35,8 @@ public final class Detector {
     private final DetectionSettings settings;
     private final CoinTable coins;
     private final Window[] windows;
+    /** The numbers of the windows. */
+    private final int[] longestFirst;
     private final UsdRates rates;
     private final Market market;
     private final DollarPrices prices;
@@ -52,6 +55,9 @@ public final class Detector {
         this.settings = settings;
         this.coins = coins;
         windows = settings.windows().toArray(Window[]::new);
+        longestFirst = IntStream.range(0, windows.length).boxed()
+                .sorted(Comparator.comparingInt((Integer i) -> windows[i].seconds()).reversed())
+                .mapToInt(Integer::intValue).toArray();
         rates = new UsdRates(coins.dollars());
         market = new Market(windows.length);
         prices = new DollarPrices(pairs, rates);
@@ -109,19 +115,26 @@ public final class Detector {
         long second = Math.floorDiv(closed.startMs(), SECOND_MS);
         long endMs = (second + 1) * SECOND_MS;
         WatchedPair[] watched = watched(closed);
+        // Few pairs trade in a second, so this is far less work than to look up every pair.
+        closed.traded().forEach((traded, bar) -> {
+            WatchedPair pair = pairs.get(traded);
+            if (pair != null) {
+                pair.setTraded(second, bar);
+            }
+        });
         for (WatchedPair pair : watched) {
             add(pair, closed, second, endMs);
         }
         refreshNormals(watched, endMs);
-        if (watched.length > 0) {
-            market.closed(second);
-        }
-
         List<Detection> detections = new ArrayList<>();
+        if (watched.length == 0) {
+            return detections;
+        }
+        boolean isComparable = market.closed(second);
         for (WatchedPair pair : watched) {
             // Otherwise another connection has delivered this second of it already.
             if (pair.connection == closed.connection() && pair.seconds.last() == second) {
-                Detection detection = evaluate(pair, second);
+                Detection detection = evaluate(pair, second, isComparable);
                 if (detection != null) {
                     detections.add(detection);
                 }
@@ -133,7 +146,7 @@ public final class Detector {
 
     private WatchedPair watched(Instrument pair) {
         return pairs.computeIfAbsent(pair,
-                p -> new WatchedPair(p, settings.windows(), coins));
+                p -> new WatchedPair(p, settings.windows(), coins, survey.typical()));
     }
 
     private WatchedPair[] watched(ClosedSecond closed) {
@@ -156,8 +169,8 @@ public final class Detector {
     }
 
     private void add(WatchedPair pair, ClosedSecond closed, long second, long endMs) {
-        Bar bar = closed.traded().get(pair.pair);
-        if (bar == null && !closed.unknown().contains(pair.pair)) {
+        Bar bar = pair.takeTraded(second);
+        if (bar == null && (closed.unknown().isEmpty() || !closed.unknown().contains(pair.pair))) {
             bar = Bar.NONE;
         }
         if (pair.add(second, bar)) {
@@ -177,15 +190,19 @@ public final class Detector {
     private void refreshNormals(WatchedPair[] watched, long nowMs) {
         if (!justReady.isEmpty()) {
             // All of them, whatever their connection, since the market is made of them.
-            justReady.forEach(pair -> pair.refresh(nowMs));
-            justReady.forEach(pair -> pair.blend(survey.typical(), nowMs));
+            justReady.forEach(pair -> refresh(pair, nowMs));
             justReady.clear();
             nextMinuteMs = Long.MIN_VALUE;
         }
         for (WatchedPair pair : watched) {
-            if (pair.isRefreshDue(nowMs)) {
-                pair.refresh(nowMs);
-                pair.blend(survey.typical(), nowMs);
+            boolean hasGrown = pair.isReady() && pair.lacksNormals()
+                    && isLargeEnough(pair, rate(pair, nowMs));
+            if (hasGrown || pair.isRefreshDue(nowMs)) {
+                refresh(pair, nowMs);
+            }
+            if (hasGrown && pair.needsTypical(nowMs)) {
+                // A new listing is judged at once, and nobody may have needed this before.
+                nextMinuteMs = Long.MIN_VALUE;
             }
         }
         if (nowMs >= nextMinuteMs) {
@@ -194,60 +211,88 @@ public final class Detector {
         }
     }
 
+    private void refresh(WatchedPair pair, long nowMs) {
+        pair.refresh(nowMs, rate(pair, nowMs), settings.minDayVolumeUsd());
+    }
+
     // Every second
 
+    /** Dollars for one unit of its quote currency; NaN if unknown. */
+    private double rate(WatchedPair pair, long nowMs) {
+        return pair.dollarPair ? 1 : rates.rate(pair.pair.quote(), nowMs);
+    }
+
+    /** False if there is no rate. */
+    private boolean isLargeEnough(WatchedPair pair, double rate) {
+        return pair.dayVolume() * rate >= settings.minDayVolumeUsd();
+    }
+
     /** Its strongest window. Null if there is no confirmed detection. */
-    private Detection evaluate(WatchedPair pair, long second) {
+    private Detection evaluate(WatchedPair pair, long second, boolean isComparable) {
         long endMs = (second + 1) * SECOND_MS;
-        double rate = pair.isReady() ? rates.rate(pair.pair.quote(), endMs) : Double.NaN;
-        // False if there is no rate.
-        boolean isLargeEnough = pair.dayVolume() * rate >= settings.minDayVolumeUsd();
-        Market.Moment moment = isLargeEnough ? market.at(second) : null;
-        if (moment == null) {
+        double rate = pair.isReady() ? rate(pair, endMs) : Double.NaN;
+        if (!isComparable || !isLargeEnough(pair, rate)) {
             pair.endStreaks();
             return null;
         }
         Detection strongest = null;
-        for (int i = 0; i < windows.length; i++) {
-            Detection detection = evaluate(pair, i, second, rate, moment);
+        boolean isQuiet = false;
+        for (int i : longestFirst) {
+            if (isQuiet || !pair.isWhole(i, second)) {
+                pair.endStreaks(i);
+                continue;
+            }
+            // If a window traded too little, so did every shorter one.
+            isQuiet = !tradesEnough(pair.seconds, second + 1 - windows[i].seconds(), second + 1, rate);
+            if (isQuiet || pair.normal(i) == null) {
+                pair.endStreaks(i);
+                continue;
+            }
+            Detection detection = evaluate(pair, i, second);
+            // Of two that are equal, the shorter one.
             if (detection != null
-                    && (strongest == null || detection.strength() > strongest.strength())) {
+                    && (strongest == null || detection.strength() >= strongest.strength())) {
                 strongest = detection;
             }
         }
         return strongest;
     }
 
-    private Detection evaluate(WatchedPair pair, int i, long second, double rate,
-                               Market.Moment moment) {
+    private boolean tradesEnough(PairWindows seconds, long from, long end, double rate) {
+        return seconds.trades(from, end) >= settings.minWindowTrades()
+                && seconds.volume(from, end) * rate >= settings.minWindowVolumeUsd();
+    }
+
+    /** One whole window that has a normal and traded enough. */
+    private Detection evaluate(WatchedPair pair, int i, long second) {
         Window window = windows[i];
         PairWindows seconds = pair.seconds;
         long end = second + 1;
         long from = end - window.seconds();
         Normal normal = pair.normal(i);
-        if (normal == null || !pair.isWhole(i, second)
-                || seconds.trades(from, end) < settings.minWindowTrades()
-                || seconds.volume(from, end) * rate < settings.minWindowVolumeUsd()) {
-            pair.endStreaks(i);
-            return null;
-        }
         double rateChange = prices.rateChange(pair, from, end);
         double change = (1 + seconds.change(from, end)) * (1 + rateChange) - 1;
-        double expected = expectedChange(pair, i, second, moment);
-        if (Double.isNaN(change) || Double.isNaN(expected)) {
+        double multiple = pair.multiple(i, second);
+        int direction = change < 0 ? -1 : 1;
+        double minMove = pair.leader ? window.minMoveLeader() : window.minMove();
+        if (Double.isNaN(change)
+                || direction * change < minMove && !(multiple >= settings.minVolumeMultiple())) {
+            // Whatever the market does, this is no detection. That is so nearly always.
+            pair.endStreaks(i);
+            return null;
+        }
+        double expected = expectedChange(pair, i, second);
+        if (Double.isNaN(expected)) {
             pair.endStreaks(i);
             return null;
         }
 
-        int direction = change < 0 ? -1 : 1;
         double priceScore = Math.max(0, direction * (change - expected)
                 / Math.max(window.priceFloor(),
-                        Math.max(normal.priceSpread(), expectedSpread(pair, i, moment))));
-        double multiple = pair.multiple(i, second);
+                        Math.max(normal.priceSpread(), expectedSpread(pair, i))));
         double volumeScore = Double.isNaN(multiple)
-                ? 0 : volumeScore(pair, i, multiple, normal, moment);
+                ? 0 : volumeScore(pair, i, multiple, normal);
 
-        double minMove = pair.leader ? window.minMoveLeader() : window.minMove();
         boolean moved = priceScore > 0 && direction * change >= minMove
                 && (!(pair.reference instanceof Reference.Coin)
                         || direction * (change - expected) >= minMove)
@@ -283,6 +328,7 @@ public final class Detector {
             return streak;
         }
         if (!streak.goesOn(direction)) {
+            pair.streaksMayRun();
             streak.begin(end - 1, direction,
                     pair.seconds.startPrice(from, end) * prices.rateAt(pair, from - 1));
         }
@@ -302,15 +348,15 @@ public final class Detector {
     }
 
     /** What the pair is compared with. NaN if that cannot be told now. */
-    private double expectedChange(WatchedPair pair, int i, long second, Market.Moment moment) {
+    private double expectedChange(WatchedPair pair, int i, long second) {
         return switch (pair.reference) {
-            case Reference.CryptoMarket crypto -> moment.crypto.change[i];
-            case Reference.Stocks stocks -> moment.stocks.change[i];
+            case Reference.CryptoMarket crypto -> market.crypto.change(i);
+            case Reference.Stocks stocks -> market.stocks.change(i);
             case Reference.Nothing nothing -> 0;
             case Reference.Coin tracked -> {
                 WatchedPair coin = prices.liquidPair(tracked.coin());
                 if (coin == null) {
-                    yield tracked.leverage() * group(pair, moment).change[i];
+                    yield tracked.leverage() * group(pair).change(i);
                 }
                 long latest = Math.min(second, coin.seconds.last());
                 yield second - latest > Market.MAX_BEHIND
@@ -319,15 +365,15 @@ public final class Detector {
         };
     }
 
-    private double expectedSpread(WatchedPair pair, int i, Market.Moment moment) {
+    private double expectedSpread(WatchedPair pair, int i) {
         return switch (pair.reference) {
-            case Reference.CryptoMarket crypto -> moment.crypto.changeSpread[i];
-            case Reference.Stocks stocks -> moment.stocks.changeSpread[i];
+            case Reference.CryptoMarket crypto -> market.crypto.changeSpread(i);
+            case Reference.Stocks stocks -> market.stocks.changeSpread(i);
             case Reference.Nothing nothing -> 0;
             case Reference.Coin tracked -> {
                 WatchedPair coin = prices.liquidPair(tracked.coin());
                 Normal normal = coin == null ? null : coin.normal(i);
-                double spread = coin == null ? group(pair, moment).changeSpread[i]
+                double spread = coin == null ? group(pair).changeSpread(i)
                         : normal == null ? 0 : normal.priceSpread();
                 yield Math.abs(tracked.leverage()) * spread;
             }
@@ -335,25 +381,24 @@ public final class Detector {
     }
 
     /** The coins it belongs with. A tracker belongs with the coin that it tracks. */
-    private Market.Group group(WatchedPair pair, Market.Moment moment) {
+    private Market.Group group(WatchedPair pair) {
         boolean isStock = switch (pair.reference) {
             case Reference.Stocks stocks -> true;
             case Reference.Coin tracked -> coins.stocks().contains(tracked.coin());
             default -> false;
         };
-        return isStock ? moment.stocks : moment.crypto;
+        return isStock ? market.stocks : market.crypto;
     }
 
-    private double volumeScore(WatchedPair pair, int i, double multiple, Normal normal,
-                               Market.Moment moment) {
+    private double volumeScore(WatchedPair pair, int i, double multiple, Normal normal) {
         double deviation = pair.volumeDeviation(i, multiple);
         double spread = Math.max(normal.volumeSpread(), settings.volumeFloor());
         if (!pair.leader) {
-            Market.Group group = group(pair, moment);
-            deviation -= group.volume[i];
-            spread = Math.max(spread, group.volumeSpread[i]);
+            Market.Group group = group(pair);
+            deviation -= group.volume(i);
+            spread = Math.max(spread, group.volumeSpread(i));
         }
         // 0 if nobody can tell what the market did.
-        return deviation > 0 ? deviation / spread : 0;
+        return deviation > 0 ? settings.volumeFactor() * deviation / spread : 0;
     }
 }

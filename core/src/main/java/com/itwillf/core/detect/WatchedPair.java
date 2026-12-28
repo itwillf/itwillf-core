@@ -36,7 +36,12 @@ final class WatchedPair {
     WatchedPair rateSource;
     /** The connection that delivered it last, or NOWHERE once that has dropped it. */
     int connection = NOWHERE;
+    /** What it traded in the second that is being closed. */
+    private Bar traded;
+    private long tradedSecond;
     private boolean ready;
+    /** Whether any streak may be running. Nearly always there is none, and nothing to end. */
+    private boolean hasStreaks;
     /** Since it became ready, no second of it has come. */
     private boolean awaited;
 
@@ -53,6 +58,13 @@ final class WatchedPair {
     /** In the quote currency; since the listing for a new one. */
     private double dayVolume;
     private long refreshAtMs;
+    private long refreshedMs;
+    /** Whether it is large enough to need them. */
+    private boolean hasNormals;
+    /** Whether a normal is still to be worked out, as of the last refresh. */
+    private final boolean[] isDue;
+    /** What is normal for a liquid coin, by window. Belongs to the survey, which changes it. */
+    private final Normal[] typical;
     /** Null where too little is known. */
     private final Normal[] own;
     /** Only where there is no own normal. */
@@ -60,7 +72,7 @@ final class WatchedPair {
     /** What counts as normal: its own, typical ones or a mix. Null if there is neither. */
     private final Normal[] normals;
 
-    WatchedPair(Instrument pair, List<Window> windows, CoinTable coins) {
+    WatchedPair(Instrument pair, List<Window> windows, CoinTable coins, Normal[] typical) {
         this.pair = pair;
         turn = Math.floorMod(pair.symbol().hashCode(), (int) (REFRESH_MS / SECOND_MS));
         this.windows = windows;
@@ -69,6 +81,8 @@ final class WatchedPair {
         reference = coins.referenceOf(pair.base());
         coin = pair.base();
         history = new PairHistory(pair);
+        this.typical = typical;
+        isDue = new boolean[windows.size()];
         own = new Normal[windows.size()];
         normals = new Normal[windows.size()];
         meanVolume = new double[windows.size()];
@@ -80,6 +94,18 @@ final class WatchedPair {
         Streak[] streaks = new Streak[count];
         Arrays.setAll(streaks, i -> new Streak());
         return streaks;
+    }
+
+    void setTraded(long second, Bar bar) {
+        traded = bar;
+        tradedSecond = second;
+    }
+
+    /** Null if it did not trade in this second. */
+    Bar takeTraded(long second) {
+        Bar bar = tradedSecond == second ? traded : null;
+        traded = null;
+        return bar;
     }
 
     /** False if this second is not newer than the last one. */
@@ -165,57 +191,100 @@ final class WatchedPair {
         return ready && nowMs >= refreshAtMs;
     }
 
-    /** Works out its own numbers again; {@link #blend} has to follow. */
-    void refresh(long nowMs) {
+    /** Whether {@link #refresh} found the pair too small, or was never called. */
+    boolean lacksNormals() {
+        return !hasNormals;
+    }
+
+    /**
+     * Its own numbers have to be worked out again. That is most of the work of the detection, and
+     * most of them are never looked at. So a normal is only worked out when it is asked for, as of
+     * now.
+     *
+     * @param rate in dollars, of its quote currency. Without one, and below this volume in a day,
+     *             the pair is not evaluated and has no normals
+     */
+    void refresh(long nowMs, double rate, double minDayVolumeUsd) {
         boolean young = isYoung(nowMs);
         long periodMs = young ? YOUNG_REFRESH_MS : REFRESH_MS;
         long turnMs = turn * SECOND_MS % periodMs;
         refreshAtMs = (Math.floorDiv(nowMs - turnMs, periodMs) + 1) * periodMs + turnMs;
+        refreshedMs = nowMs;
 
-        long fromMs = !young ? 0
-                : firstTradedMs == Long.MAX_VALUE ? listedAtMs : Math.max(listedAtMs, firstTradedMs);
-        for (int i = 0; i < own.length; i++) {
-            int length = windows.get(i).seconds();
-            own[i] = history.normal(length, nowMs, fromMs);
-            meanVolume[i] = own[i] == null
-                    ? history.meanVolume(length, nowMs, fromMs) : Double.NaN;
-        }
         // The history runs behind by a minute or two.
         double known = history.volume24h(nowMs)
                 + seconds.volumeSince(history.knownUntilMs() / SECOND_MS);
         // What was seen of a new pair stays seen, even if a minute of it is incomplete.
         dayVolume = young ? Math.max(dayVolume, known) : known;
+
+        hasNormals = dayVolume * rate >= minDayVolumeUsd;
+        Arrays.fill(isDue, hasNormals);
+        Arrays.fill(own, null);
+        Arrays.fill(normals, null);
     }
 
+    private void workOut(int window) {
+        isDue[window] = false;
+        long fromMs = !isYoung(refreshedMs) ? 0
+                : firstTradedMs == Long.MAX_VALUE ? listedAtMs : Math.max(listedAtMs, firstTradedMs);
+        int length = windows.get(window).seconds();
+        own[window] = history.normal(length, refreshedMs, fromMs);
+        meanVolume[window] = own[window] == null
+                ? history.meanVolume(length, refreshedMs, fromMs) : Double.NaN;
+        blend(window, refreshedMs);
+    }
+
+    /** As far as is known: a normal that nobody asked for may turn out to be missing. */
     boolean needsTypical(long nowMs) {
-        return ready && (isYoung(nowMs) || Arrays.asList(own).contains(null));
+        if (!hasNormals || isYoung(nowMs)) {
+            return hasNormals;
+        }
+        for (int i = 0; i < own.length; i++) {
+            if (own[i] == null && !isDue[i]) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    void blend(Normal[] typical, long nowMs) {
-        boolean young = isYoung(nowMs);
-        double ageHours = (double) (nowMs - listedAtMs) / HOUR_MS;
+    /** What is typical has changed. */
+    void blend(long nowMs) {
         for (int i = 0; i < own.length; i++) {
-            if (own[i] != null && (!young || typical[i] == null)) {
-                normals[i] = own[i];
-            } else if (typical[i] == null) {
-                normals[i] = null;
-            } else if (own[i] != null) {
-                normals[i] = Normal.blend(typical[i], own[i], ageHours);
-            } else if (!Double.isNaN(meanVolume[i]) || isInFirstHour(nowMs)) {
-                normals[i] = new Normal(typical[i].priceSpread(), meanVolume[i],
-                        typical[i].typicalLog(), typical[i].volumeSpread());
-            } else {
-                normals[i] = null;
+            if (hasNormals && !isDue[i]) {
+                blend(i, nowMs);
             }
+        }
+    }
+
+    private void blend(int i, long nowMs) {
+        boolean young = isYoung(nowMs);
+        if (own[i] != null && (!young || typical[i] == null)) {
+            normals[i] = own[i];
+        } else if (typical[i] == null) {
+            normals[i] = null;
+        } else if (own[i] != null) {
+            normals[i] = Normal.blend(typical[i], own[i], (double) (nowMs - listedAtMs) / HOUR_MS);
+        } else if (!Double.isNaN(meanVolume[i]) || isInFirstHour(nowMs)) {
+            normals[i] = new Normal(typical[i].priceSpread(), meanVolume[i],
+                    typical[i].typicalLog(), typical[i].volumeSpread());
+        } else {
+            normals[i] = null;
         }
     }
 
     /** Its own, if it has a whole day of its own. Null otherwise. */
     Normal ownNormal(int window, long nowMs) {
-        return isYoung(nowMs) ? null : own[window];
+        if (isYoung(nowMs)) {
+            return null;
+        }
+        normal(window);
+        return own[window];
     }
 
     Normal normal(int window) {
+        if (isDue[window]) {
+            workOut(window);
+        }
         return normals[window];
     }
 
@@ -239,7 +308,7 @@ final class WatchedPair {
 
     /** Volume ÷ usual. NaN in the first hour, or if there is no usual volume. */
     double multiple(int window, long second) {
-        Normal normal = normals[window];
+        Normal normal = normal(window);
         if (normal == null || !(normal.usualVolume() > 0)
                 || isInFirstHour((second + 1) * SECOND_MS)) {
             return Double.NaN;
@@ -250,17 +319,27 @@ final class WatchedPair {
 
     /** How far the volume is from the typical one, on a logarithmic scale. */
     double volumeDeviation(int window, double multiple) {
-        return Math.log(Math.max(multiple, LEAST_MULTIPLE)) - normals[window].typicalLog();
+        return Math.log(Math.max(multiple, LEAST_MULTIPLE)) - normal(window).typicalLog();
+    }
+
+    /** To be called when one begins. */
+    void streaksMayRun() {
+        hasStreaks = true;
     }
 
     void endStreaks() {
-        for (int i = 0; i < priceStreaks.length; i++) {
-            endStreaks(i);
+        if (hasStreaks) {
+            for (int i = 0; i < priceStreaks.length; i++) {
+                endStreaks(i);
+            }
+            hasStreaks = false;
         }
     }
 
     void endStreaks(int window) {
-        priceStreaks[window].end();
-        volumeStreaks[window].end();
+        if (hasStreaks) {
+            priceStreaks[window].end();
+            volumeStreaks[window].end();
+        }
     }
 }

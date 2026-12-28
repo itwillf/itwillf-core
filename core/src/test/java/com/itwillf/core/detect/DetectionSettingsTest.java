@@ -56,9 +56,20 @@ class DetectionSettingsTest {
                 () -> settings(List.of(MINUTE), 2, Double.NaN, 12));
     }
 
+    @Test
+    void aReplayOfBarsLeavesOutShorterWindowsAndTheConfirmation() {
+        Window tens = new Window(10, 0.01, 0.004, 0.0015, 0.8);
+        DetectionSettings settings = settings(List.of(tens, MINUTE), 2, 6, 12);
+
+        assertEquals(settings(List.of(tens, MINUTE), 0, 6, 12), settings.forBars(10));
+        assertEquals(settings(List.of(MINUTE), 0, 6, 12), settings.forBars(60));
+        assertThrows(IllegalArgumentException.class,
+                () -> settings(List.of(tens), 2, 6, 12).forBars(60));
+    }
+
     private static DetectionSettings settings(List<Window> windows, int confirmSeconds,
                                               double pageBar, double alertBar) {
-        return new DetectionSettings(windows, 250_000, 25_000, 10, 5, 0.6, confirmSeconds,
+        return new DetectionSettings(windows, 250_000, 25_000, 10, 5, 0.6, 1, confirmSeconds,
                 pageBar, alertBar, BUSY);
     }
 }

@@ -60,7 +60,8 @@ public final class WarmUp implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(WarmUp.class);
 
-    private static final int MAX_UNKNOWN_MINUTES = 60;
+    /** Of the past day. A pair that lacks more is not evaluated yet. */
+    public static final int MAX_UNKNOWN_MINUTES = 60;
     /**
      * How many fetched pairs are stored together. Each time, 25 blocks with all pairs so far are read,
      * merged and written again, which costs more CPU than anything else here. Together these pairs

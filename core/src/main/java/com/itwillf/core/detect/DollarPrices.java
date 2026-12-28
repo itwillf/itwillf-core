@@ -51,6 +51,9 @@ final class DollarPrices implements Prices {
         }
         long second = pair.seconds.last();
         double price = pair.seconds.price(second);
+        if (pair.dollarPair) {
+            return price;
+        }
         double rate = rates.rate(instrument.quote(), (second + 1) * SECOND_MS);
         if (pair.rateSource == pair && !Double.isNaN(rate)) {
             return price;

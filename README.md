@@ -75,6 +75,43 @@ export DATABASE_URL=postgresql://user:password@localhost:5432/itwillf
 `migrate` brings the database up to date and exits. Binance refuses connections from US
 addresses, so collecting does not work from there.
 
+### Replaying history
+
+`replay` runs the detection over the stored price history, with the numbers in `application.yml` or
+others, and prints what it would have found: events and alerts for each day, and every alert.
+
+```sh
+java -Xmx300m -XX:+UseSerialGC -jar scanner/build/libs/scanner-0.0.1-SNAPSHOT.jar \
+  replay --days=3 --out=events.csv --itwillf.detection.page-bar=7
+```
+
+It reads `DATABASE_URL` and writes nothing to the database. `--bars=60` reads the one-minute bars,
+which are kept for longer, instead of the 10-second ones. `--out` writes a line for each event.
+Windows shorter than a bar are left out, and a move is found up to a bar later than live. The day
+before the period tells what is normal. Only 3 days of 10-second bars are kept, so with `--days=3`
+less is found in windows under a minute at first. The hour that is running is not part of it.
+
+In production it runs beside the live scanner on the same small machine:
+
+```sh
+fly ssh console -a itwillf-scanner -C "nice -n 19 java -Xmx300m -XX:+UseSerialGC -jar /app/app.jar replay --days=1"
+```
+
+Always give it `-Xmx`, or Java takes what the scanner needs. With 1,400 pairs it needs between 160
+and 200 MB of heap, and with `-Xmx300m` it takes about 360 MB in all. It uses one database
+connection. A day takes a minute or two on a free core, and longer beside the scanner.
+
+To choose the numbers, there is a finer replay of Binance's public archive of one-second candles.
+It needs no database. The first day only tells what is normal:
+
+```sh
+./gradlew :scanner:archiveDownload --args='--to=2026-12-27 --days=15 --dir=/tmp/archive'
+./gradlew :scanner:archiveReplay --args='--dir=/tmp/archive --from=2026-12-13 --to=2026-12-27 --out=/tmp/events.csv'
+```
+
+A downloaded day is about 60 MB and is not fetched again. Replays use one core and up to 1 GB each,
+so several can run at once, each with its own period or numbers.
+
 ### Browser tests
 
 In `ui/`: `npm ci`, `npx playwright install chromium` once, then

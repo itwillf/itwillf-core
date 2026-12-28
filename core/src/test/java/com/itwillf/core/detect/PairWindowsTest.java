@@ -62,6 +62,37 @@ class PairWindowsTest {
     }
 
     @Test
+    void nothingDependsOnWhenSomebodyLooks() {
+        for (int silence : new int[] {1, 100, 361, 362, 363, 511, 512, 513, 2_000}) {
+            PairWindows watched = new PairWindows();
+            PairWindows left = new PairWindows();
+            long second = T;
+            for (Bar bar : new Bar[] {bar(1, 2, 10, 5), bar(3, 4, 20, 0), null, bar(5, 6, 30, 1)}) {
+                for (PairWindows each : new PairWindows[] {watched, left}) {
+                    each.add(second, bar);
+                }
+                for (int i = 1; i <= silence; i++) {
+                    watched.add(second + i, Bar.NONE);
+                    watched.price(second + i);
+                    left.add(second + i, Bar.NONE);
+                }
+                second += silence + 1;
+                for (long from : new long[] {second - 1, second - 60, second - 300}) {
+                    assertEquals(watched.isKnown(from, second), left.isKnown(from, second));
+                    if (watched.isKnown(from, second)) {
+                        assertEquals(watched.volume(from, second), left.volume(from, second));
+                        assertEquals(watched.trades(from, second), left.trades(from, second));
+                        assertEquals(watched.startPrice(from, second), left.startPrice(from, second));
+                        assertEquals(watched.otherStartPrice(from, second),
+                                left.otherStartPrice(from, second));
+                    }
+                }
+                assertEquals(watched.price(second - 1), left.price(second - 1), silence + " s");
+            }
+        }
+    }
+
+    @Test
     void secondsThatNeverCameAreUnknown() {
         windows.add(T, bar(1, 1, 1, 1));
         windows.add(T + 3, bar(2, 3, 1, 1));

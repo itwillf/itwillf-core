@@ -17,8 +17,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = DetectionProperties.PREFIX, ignoreUnknownFields = false)
 public record DetectionProperties(Map<Integer, WindowProperties> windows, Double minDayVolumeUsd,
                                   Double minWindowVolumeUsd, Integer minWindowTrades,
-                                  Double minVolumeMultiple, Double volumeFloor, Integer confirmSeconds,
-                                  Double pageBar, Double alertBar, BusyProperties busyPeriods) {
+                                  Double minVolumeMultiple, Double volumeFloor, Double volumeFactor,
+                                  Integer confirmSeconds, Double pageBar, Double alertBar,
+                                  BusyProperties busyPeriods) {
 
     static final String PREFIX = "itwillf.detection";
 
@@ -31,18 +32,18 @@ public record DetectionProperties(Map<Integer, WindowProperties> windows, Double
     /** Fails if a key is missing or the numbers make no sense. */
     public DetectionProperties {
         settings(windows, minDayVolumeUsd, minWindowVolumeUsd, minWindowTrades, minVolumeMultiple,
-                volumeFloor, confirmSeconds, pageBar, alertBar, busyPeriods);
+                volumeFloor, volumeFactor, confirmSeconds, pageBar, alertBar, busyPeriods);
     }
 
     public DetectionSettings settings() {
         return settings(windows, minDayVolumeUsd, minWindowVolumeUsd, minWindowTrades, minVolumeMultiple,
-                volumeFloor, confirmSeconds, pageBar, alertBar, busyPeriods);
+                volumeFloor, volumeFactor, confirmSeconds, pageBar, alertBar, busyPeriods);
     }
 
     private static DetectionSettings settings(
             Map<Integer, WindowProperties> windows, Double minDayVolumeUsd, Double minWindowVolumeUsd,
-            Integer minWindowTrades, Double minVolumeMultiple, Double volumeFloor, Integer confirmSeconds,
-            Double pageBar, Double alertBar, BusyProperties busy) {
+            Integer minWindowTrades, Double minVolumeMultiple, Double volumeFloor, Double volumeFactor,
+            Integer confirmSeconds, Double pageBar, Double alertBar, BusyProperties busy) {
         List<Window> byLength = new TreeMap<>(required(windows, "windows")).entrySet().stream()
                 .map(window -> window(window.getKey(), window.getValue())).toList();
         required(busy, "busy-periods");
@@ -52,6 +53,7 @@ public record DetectionProperties(Map<Integer, WindowProperties> windows, Double
                 required(minWindowTrades, "min-window-trades"),
                 required(minVolumeMultiple, "min-volume-multiple"),
                 required(volumeFloor, "volume-floor"),
+                required(volumeFactor, "volume-factor"),
                 required(confirmSeconds, "confirm-seconds"),
                 required(pageBar, "page-bar"),
                 required(alertBar, "alert-bar"),

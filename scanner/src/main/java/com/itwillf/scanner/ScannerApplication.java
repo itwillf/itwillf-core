@@ -1,6 +1,8 @@
 package com.itwillf.scanner;
 
+import com.itwillf.scanner.replay.Replay;
 import com.itwillf.store.Migrations;
+import java.util.Arrays;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.logging.LogLevel;
@@ -10,10 +12,16 @@ import org.springframework.boot.logging.LoggingSystem;
 @SpringBootApplication
 public class ScannerApplication {
 
-    /** With {@code migrate} as the first argument, updates the database schema and exits. */
+    /**
+     * With {@code migrate} as the first argument, updates the database schema and exits. With {@code
+     * replay}, reports what the detection finds in the stored history and exits.
+     */
     public static void main(String[] args) {
         if (args.length > 0 && args[0].equals("migrate")) {
             System.exit(migrate(System.getenv("DATABASE_URL")));
+        }
+        if (args.length > 0 && args[0].equals("replay")) {
+            System.exit(Replay.run(System.getenv("DATABASE_URL"), Arrays.copyOfRange(args, 1, args.length)));
         }
         SpringApplication.run(ScannerApplication.class, args);
     }

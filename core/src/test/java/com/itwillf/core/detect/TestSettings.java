@@ -12,7 +12,7 @@ public final class TestSettings {
                     new Window(30, 0.015, 0.006, 0.0025, 0.9),
                     new Window(60, 0.02, 0.008, 0.0035, 1.0),
                     new Window(300, 0.03, 0.015, 0.007, 1.0)),
-            250_000, 25_000, 10, 5, 0.6, 2, 6, 12, new BusyPeriods(3, 60, 0.15, 2));
+            250_000, 25_000, 10, 5, 0.6, 1, 2, 6, 12, new BusyPeriods(3, 60, 0.15, 2));
 
     private TestSettings() {
     }

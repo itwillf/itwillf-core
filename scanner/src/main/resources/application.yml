@@ -48,6 +48,7 @@ itwillf:
     min-window-trades: 10
     min-volume-multiple: 5
     volume-floor: 0.6
+    volume-factor: 1.0
     confirm-seconds: 2
     page-bar: 6
     alert-bar: 12

@@ -28,6 +28,7 @@ public final class MarketWatch implements BarSink {
     private final Detector detector;
     private final EventBook events;
     private final Consumer<TrackedEvent> changed;
+    private final Consumer<Detection> detected;
     private int detections;
     private long lastSecondMs;
 
@@ -44,9 +45,17 @@ public final class MarketWatch implements BarSink {
     /** @param changed receives every event that is to be published, in its newest state */
     public MarketWatch(String exchange, DetectionSettings settings, CoinTable coins,
                        Supplier<UUID> ids, Consumer<TrackedEvent> changed) {
+        this(exchange, settings, coins, ids, changed, detection -> { });
+    }
+
+    /** @param detected receives every detection, before the events that it changes */
+    public MarketWatch(String exchange, DetectionSettings settings, CoinTable coins,
+                       Supplier<UUID> ids, Consumer<TrackedEvent> changed,
+                       Consumer<Detection> detected) {
         detector = new Detector(settings, coins);
         events = new EventBook(exchange, settings, ids);
         this.changed = changed;
+        this.detected = detected;
     }
 
     /** Past bars, in any order, and every minute that is finished from now on. */
@@ -74,6 +83,7 @@ public final class MarketWatch implements BarSink {
         lastSecondMs = Math.max(lastSecondMs, endMs);
         List<Detection> found = detector.closed(second);
         detections += found.size();
+        found.forEach(detected);
         events.second(endMs, found, detector.prices()).forEach(changed);
     }
 

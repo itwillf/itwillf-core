@@ -29,7 +29,7 @@ class HeartbeatTest {
 
     private final LiveWatch watch = new LiveWatch(new MarketWatch("binance",
             new DetectionSettings(List.of(new Window(60, 0.02, 0.008, 0.0035, 1)), 250_000, 25_000, 10, 5,
-                    0.6, 2, 6, 12, new BusyPeriods(3, 60, 0.15, 2)),
+                    0.6, 1, 2, 6, 12, new BusyPeriods(3, 60, 0.15, 2)),
             CoinsFile.read(), UUID::randomUUID, event -> { }));
 
     @Test

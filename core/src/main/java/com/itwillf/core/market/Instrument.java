@@ -12,6 +12,12 @@ public record Instrument(String exchange, String symbol, String base, String quo
         requireText(quote, "quote");
     }
 
+    /** Of the symbol alone, since instruments are looked up many times a second. */
+    @Override
+    public int hashCode() {
+        return symbol.hashCode();
+    }
+
     private static void requireText(String value, String name) {
         requireNonNull(value, name);
         if (value.isEmpty()) {

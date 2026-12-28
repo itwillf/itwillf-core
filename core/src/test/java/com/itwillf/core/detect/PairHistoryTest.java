@@ -121,6 +121,67 @@ class PairHistoryTest {
         assertEquals(NOW - 58 * MINUTE, history.knownUntilMs());
     }
 
+    /** Everything known, everything but one bar, and a gap: each is counted in its own way. */
+    @Test
+    void agreesWithSortingEveryWindow() {
+        Random random = new Random(1);
+        for (int gap : new int[] {0, 1, 100}) {
+            Bar[] bars = walk(gap, 0.001);
+            for (int i = 0; i < TENS; i++) {
+                if (random.nextDouble() < 0.4) {
+                    bars[i] = Bar.NONE;
+                }
+            }
+            Arrays.fill(bars, TENS / 2, TENS / 2 + gap, null);
+            PairHistory history = history(tens(bars));
+            for (int window : WINDOWS) {
+                Normal normal = history.normal(window, NOW, LONG_AGO);
+                double[] expected = sorted(bars, window / 10);
+                assertEquals(expected[0], normal.priceSpread(), expected[0] * 0.02, window + " s");
+                assertEquals(expected[1], normal.usualVolume(), expected[1] * 1e-6, window + " s");
+                assertEquals(expected[2], normal.typicalLog(), 0.02, window + " s");
+            }
+        }
+    }
+
+    /** Spread, usual volume and typical logarithm of the past 24 hours without the last 15 min. */
+    private static double[] sorted(Bar[] bars, int length) {
+        List<Double> changes = new ArrayList<>();
+        List<Double> volumes = new ArrayList<>();
+        int first = TENS - 24 * 360 - 90;
+        double before = 0;
+        for (int i = 0; i < first; i++) {
+            before = bars[i].trades() > 0 ? bars[i].close() : before;
+        }
+        for (int from = first; from < TENS - 90; from += length) {
+            double volume = 0;
+            double last = before;
+            boolean known = true;
+            for (int i = from; i < from + length; i++) {
+                if (bars[i] == null) {
+                    known = false;
+                    last = 0;
+                } else if (bars[i].trades() > 0) {
+                    volume += bars[i].buyVolume() + bars[i].sellVolume();
+                    last = bars[i].close();
+                }
+            }
+            if (known) {
+                volumes.add(volume);
+                if (before > 0) {
+                    changes.add(Math.abs(last / before - 1));
+                }
+            }
+            before = last;
+        }
+        Collections.sort(changes);
+        Collections.sort(volumes);
+        double usual = volumes.stream().mapToDouble(v -> v).average().orElseThrow();
+        return new double[] {Math.max(changes.get(changes.size() / 2) / 0.6745,
+                changes.get(changes.size() * 95 / 100) / 1.96), usual,
+                Math.log(Math.max(0.1, volumes.get(volumes.size() / 2) / usual))};
+    }
+
     @Test
     void theLast15MinutesDoNotCount() {
         Bar[] bars = walk(1, 0.001);
