@@ -135,7 +135,9 @@ fly mpg attach <cluster> -a itwillf-web
 ```
 
 Do it before the deploy that needs the database. Without it the scanner collects nothing, and the
-web app does not start. Attaching restarts the app without running `migrate`, so if you attach
+web app does not start. Fly does not roll back a rolling deploy that fails, so the page could then be
+down. The workflow therefore checks first that `itwillf-web` has the secret, and fails if not; a deploy
+by hand does not check. Attaching restarts the app without running `migrate`, so if you attach
 later, run the last Deploy workflow run on GitHub again.
 
 To deploy by hand, in this order:
