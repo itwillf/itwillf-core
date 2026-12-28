@@ -25,6 +25,8 @@ public final class Detector {
 
     private static final long SECOND_MS = 1_000;
     private static final long MINUTE_MS = 60_000;
+    /** More than a feed may run behind before its connection counts as lost. */
+    private static final long RECENT_MS = 15_000;
     private static final Comparator<Detection> STRONGEST_FIRST =
             Comparator.comparingDouble(Detection::strength).reversed()
                     .thenComparing(detection -> detection.pair().symbol());
@@ -40,7 +42,6 @@ public final class Detector {
     /** Whose normals are to be worked out before anything else. */
     private final List<WatchedPair> justReady = new ArrayList<>();
     private final CoinSurvey survey;
-    private int created;
     private long nextMinuteMs = Long.MIN_VALUE;
 
     /** The pairs of a connection, as long as its seconds come with the same set. */
@@ -85,6 +86,24 @@ public final class Detector {
         return prices;
     }
 
+    /**
+     * The share of the ready pairs whose newest second is known and ended at most 15 s before
+     * this. 0 if there are none.
+     */
+    public double knownShare(long nowMs) {
+        int ready = 0;
+        int known = 0;
+        for (WatchedPair pair : pairs.values()) {
+            if (pair.isReady() && pair.isWatched()) {
+                ready++;
+                if (pair.isKnownSince(nowMs - RECENT_MS)) {
+                    known++;
+                }
+            }
+        }
+        return ready == 0 ? 0 : (double) known / ready;
+    }
+
     /** What is unusual among the pairs of this second's connection, strongest first. */
     public List<Detection> closed(ClosedSecond closed) {
         long second = Math.floorDiv(closed.startMs(), SECOND_MS);
@@ -114,7 +133,7 @@ public final class Detector {
 
     private WatchedPair watched(Instrument pair) {
         return pairs.computeIfAbsent(pair,
-                p -> new WatchedPair(p, created++, settings.windows(), coins));
+                p -> new WatchedPair(p, settings.windows(), coins));
     }
 
     private WatchedPair[] watched(ClosedSecond closed) {

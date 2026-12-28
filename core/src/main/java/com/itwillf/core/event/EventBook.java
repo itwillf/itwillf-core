@@ -92,6 +92,10 @@ public final class EventBook {
         return changed;
     }
 
+    public int openEvents() {
+        return (int) events.stream().filter(CoinEvent::isOpen).count();
+    }
+
     private void handle(Detection detection, Prices prices) {
         String coin = detection.coin();
         Direction direction = CoinEvent.directionOf(detection);

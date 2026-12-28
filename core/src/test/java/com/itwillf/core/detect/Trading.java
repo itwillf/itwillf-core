@@ -8,9 +8,11 @@ import com.itwillf.core.market.Side;
 import com.itwillf.core.market.Trade;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -52,8 +54,9 @@ public final class Trading {
         return this;
     }
 
+    /** In the order in which they were added. That of Set.copyOf is another one in every run. */
     public Set<Instrument> pairs() {
-        return Set.copyOf(streams.keySet());
+        return Collections.unmodifiableSet(new LinkedHashSet<>(streams.keySet()));
     }
 
     /** The start of the next second. */

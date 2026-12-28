@@ -13,12 +13,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.core.market.Bar;
 import com.itwillf.core.market.Instrument;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /** What single numbers of the settings do is in {@link DetectorMinimumsTest}. */
@@ -604,6 +606,25 @@ class DetectorTest {
 
         assertEquals(List.of("C2", "C3", "C1"), found.stream().map(Detection::coin).toList());
         assertTrue(found.getFirst().change() < 0);
+    }
+
+    /** Otherwise the same history would give other events in every run. */
+    @Test
+    void theOrderInWhichPairsAreFirstSeenChangesNothing() {
+        List<Instrument> order = new ArrayList<>(trading.pairs());
+        TradingFloor reversed = new TradingFloor();
+        order.forEach(pair -> floor.ready(Set.of(pair)));
+        order.reversed().forEach(pair -> reversed.ready(Set.of(pair)));
+
+        List<List<Detection>> found = Stream.of(floor, reversed).map(each -> {
+            each.open();
+            each.trading.move(COIN, 0.05, 300);
+            each.trading.volume(COIN, 10, 300);
+            return each.run(600);
+        }).toList();
+
+        assertFalse(found.getFirst().isEmpty());
+        assertEquals(found.getFirst(), found.getLast());
     }
 
     @Test

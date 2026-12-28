@@ -40,7 +40,11 @@ final class WatchedPair {
     /** Since it became ready, no second of it has come. */
     private boolean awaited;
 
-    private final int index;
+    /**
+     * Spreads the refreshes of all pairs over the seconds. From the symbol, so that the same input
+     * gives the same detections in every run.
+     */
+    private final int turn;
     private final List<Window> windows;
     private final PairHistory history;
     private long listedAtMs = -1;
@@ -56,10 +60,9 @@ final class WatchedPair {
     /** What counts as normal: its own, typical ones or a mix. Null if there is neither. */
     private final Normal[] normals;
 
-    /** @param index spreads the refreshes of all pairs over the seconds */
-    WatchedPair(Instrument pair, int index, List<Window> windows, CoinTable coins) {
+    WatchedPair(Instrument pair, List<Window> windows, CoinTable coins) {
         this.pair = pair;
-        this.index = index;
+        turn = Math.floorMod(pair.symbol().hashCode(), (int) (REFRESH_MS / SECOND_MS));
         this.windows = windows;
         dollarPair = coins.dollars().contains(pair.quote());
         leader = coins.isLeader(pair.base());
@@ -121,6 +124,17 @@ final class WatchedPair {
         return ready;
     }
 
+    /** False once its connection has dropped it. */
+    boolean isWatched() {
+        return connection != NOWHERE || awaited;
+    }
+
+    /** Whether its newest second is known and did not end before this. */
+    boolean isKnownSince(long ms) {
+        long last = seconds.last();
+        return seconds.isKnown(last, last + 1) && (last + 1) * SECOND_MS >= ms;
+    }
+
     /** Whether it was listed within the past 24 hours. */
     boolean isYoung(long nowMs) {
         return listedAtMs >= 0 && nowMs - listedAtMs < DAY_MS;
@@ -155,7 +169,7 @@ final class WatchedPair {
     void refresh(long nowMs) {
         boolean young = isYoung(nowMs);
         long periodMs = young ? YOUNG_REFRESH_MS : REFRESH_MS;
-        long turnMs = index * SECOND_MS % periodMs;
+        long turnMs = turn * SECOND_MS % periodMs;
         refreshAtMs = (Math.floorDiv(nowMs - turnMs, periodMs) + 1) * periodMs + turnMs;
 
         long fromMs = !young ? 0
