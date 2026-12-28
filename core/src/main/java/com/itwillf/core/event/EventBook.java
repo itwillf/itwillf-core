@@ -116,23 +116,29 @@ public final class EventBook {
                 return;
             }
             if (open == null || open == move) {
+                Map<String, Double> startPrices = move.startPrices(detection.pair(), prices);
+                Detection beyond = CoinEvent.beyondStart(detection, move.pastStartMs(), direction,
+                        startPrices.get(detection.pair().symbol()), prices);
+                if (beyond.strength() < settings.pageBar()) {
+                    return;
+                }
                 forgetMoves(coin);
                 if (open != null) {
                     open.end(EndReason.OPPOSITE_MOVE, nowMs);
                 }
-                add(new CoinEvent(ids.get(), detection, move.pastStartMs(),
-                        move.startPrices(detection.pair(), prices), nowMs, prices),
-                        detection, prices);
+                add(new CoinEvent(ids.get(), beyond, move.pastStartMs(), startPrices, true, nowMs,
+                        prices), beyond, prices);
                 return;
             }
         }
 
         if (open != null) {
-            open.add(detection, nowMs, prices);
+            Detection counted = open.counted(detection, prices);
+            open.add(counted, nowMs, prices);
             if (move != open && move != null && move.isAgainst(open.direction())) {
                 forgetMoves(coin);
             }
-            promote(open, detection, prices);
+            promote(open, counted, prices);
         } else if (opens) {
             CoinEvent again = latest(coin, event -> isMoreOf(event, detection, direction));
             if (again != null) {
@@ -142,7 +148,7 @@ public final class EventBook {
                 promote(again, detection, prices);
             } else if (detection.startPrice() > 0) {
                 add(new CoinEvent(ids.get(), detection, detection.startMs(),
-                        startPrices(detection, prices), nowMs, prices), detection, prices);
+                        startPrices(detection, prices), false, nowMs, prices), detection, prices);
             }
         }
     }

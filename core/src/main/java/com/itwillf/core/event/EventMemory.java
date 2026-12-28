@@ -25,12 +25,13 @@ import java.util.Map;
  *                           #NOT_PAST_START} if it is not
  * @param highest            null once the event goes by price
  * @param lowest             null once the event goes by price
+ * @param afterOpposite      whether it took over the start of a move the other way
  */
 public record EventMemory(String leadSymbol, Map<String, Double> startPrices, double peakPrice,
                           double peakVolume, long lastExtremeMs, long lastDetectionMs,
                           long interruptedSinceMs, Map<String, Double> marketAtStart,
                           double buyVolume, double totalVolume, long pastStartMs,
-                          Extreme highest, Extreme lowest) {
+                          Extreme highest, Extreme lowest, boolean afterOpposite) {
 
     public static final long NOT_INTERRUPTED = -1;
     public static final long NOT_PAST_START = -1;

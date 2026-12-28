@@ -23,7 +23,8 @@ public record DetectionProperties(Map<Integer, WindowProperties> windows, Double
 
     static final String PREFIX = "itwillf.detection";
 
-    public record WindowProperties(Double minMove, Double minMoveLeader, Double priceFloor, Double factor) {
+    public record WindowProperties(Double minMove, Double minMoveLeader, Double priceFloor,
+                                   Double priceFloorLeader, Double factor) {
     }
 
     public record BusyProperties(Integer alerts, Integer minutes, Double raise, Double alwaysPass) {
@@ -70,6 +71,7 @@ public record DetectionProperties(Map<Integer, WindowProperties> windows, Double
                 required(window.minMove(), name + ".min-move"),
                 required(window.minMoveLeader(), name + ".min-move-leader"),
                 required(window.priceFloor(), name + ".price-floor"),
+                required(window.priceFloorLeader(), name + ".price-floor-leader"),
                 required(window.factor(), name + ".factor"));
     }
 

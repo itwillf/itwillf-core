@@ -28,21 +28,25 @@ itwillf:
         min-move: 0.01
         min-move-leader: 0.004
         price-floor: 0.0015
+        price-floor-leader: 0.0006
         factor: 0.7
       30:
         min-move: 0.015
         min-move-leader: 0.006
         price-floor: 0.0025
+        price-floor-leader: 0.001
         factor: 0.85
       60:
         min-move: 0.02
         min-move-leader: 0.008
         price-floor: 0.0035
+        price-floor-leader: 0.0014
         factor: 1.0
       300:
         min-move: 0.03
         min-move-leader: 0.015
         price-floor: 0.007
+        price-floor-leader: 0.0028
         factor: 1.2
     min-day-volume-usd: 250000
     min-window-volume-usd: 25000

@@ -82,7 +82,7 @@ public final class ReplayReport {
         final Event first;
         Event alerted;
         Event last;
-        /** Of the detection that gave it its strength. */
+        /** Of the detection that gave it its strength; null if only a part of its change counted. */
         Double priceScore;
         Double volumeScore;
 
@@ -122,6 +122,8 @@ public final class ReplayReport {
         Event event = report.event();
         Found found = events.computeIfAbsent(event.id(), id -> new Found(event));
         if (found.last == null || found.last.strength() != event.strength()) {
+            found.priceScore = null;
+            found.volumeScore = null;
             detections.getOrDefault(event.coin(), new ArrayDeque<>()).stream()
                     .filter(detection -> detection.strength() == event.strength())
                     .findFirst().ifPresent(detection -> {

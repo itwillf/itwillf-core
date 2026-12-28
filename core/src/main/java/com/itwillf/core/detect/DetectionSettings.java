@@ -57,10 +57,11 @@ public record DetectionSettings(List<Window> windows, double minDayVolumeUsd,
      * @param minMove       the least change that counts as a price detection
      * @param minMoveLeader the same for BTC and ETH
      * @param priceFloor    the least spread that a price score is divided by
+     * @param priceFloorLeader the same for BTC and ETH
      * @param factor        scales the strength, since short windows get many more chances
      */
     public record Window(int seconds, double minMove, double minMoveLeader, double priceFloor,
-                         double factor) {
+                         double priceFloorLeader, double factor) {
 
         public Window {
             require(seconds > 0 && seconds <= 300 && seconds % (seconds < 60 ? 10 : 60) == 0,
@@ -68,6 +69,7 @@ public record DetectionSettings(List<Window> windows, double minDayVolumeUsd,
             requireFraction(minMove, "minMove");
             requireFraction(minMoveLeader, "minMoveLeader");
             requireFraction(priceFloor, "priceFloor");
+            requireFraction(priceFloorLeader, "priceFloorLeader");
             require(factor > 0, "factor");
         }
     }

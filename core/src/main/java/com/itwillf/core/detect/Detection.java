@@ -25,4 +25,22 @@ public record Detection(Instrument pair, String coin, int windowSeconds, long st
                         double startPrice, double change, boolean price, boolean volume,
                         double priceScore, double volumeScore, double strength, double multiple,
                         double buyShare, boolean dollarPair, long listedAtMs) {
+
+    /** Before the window's factor. */
+    static double combined(double priceScore, double volumeScore) {
+        return Math.max(priceScore, volumeScore) + Math.min(priceScore, volumeScore) / 2;
+    }
+
+    /** As if only this share of the change had happened, with the same volume. */
+    public Detection withShareOfChange(double share) {
+        double before = combined(priceScore, volumeScore);
+        if (!(before > 0)) {
+            return this;
+        }
+        double newScore = share * priceScore;
+        return new Detection(pair, coin, windowSeconds, startMs, atMs, startPrice, share * change,
+                price, volume, newScore, volumeScore,
+                strength * combined(newScore, volumeScore) / before, multiple, buyShare,
+                dollarPair, listedAtMs);
+    }
 }

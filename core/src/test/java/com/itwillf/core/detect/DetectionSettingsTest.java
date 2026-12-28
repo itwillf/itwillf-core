@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test;
 
 class DetectionSettingsTest {
 
-    private static final Window MINUTE = new Window(60, 0.02, 0.008, 0.0035, 1.0);
+    private static final Window MINUTE = new Window(60, 0.02, 0.008, 0.0035, 0.0035, 1.0);
     private static final BusyPeriods BUSY = new BusyPeriods(3, 60, 0.15, 2);
 
     @Test
@@ -33,14 +33,15 @@ class DetectionSettingsTest {
     void rejectsWindowsThatBarsCannotFill() {
         for (int seconds : new int[] {-60, 0, 5, 15, 70, 90, 360}) {
             assertThrows(IllegalArgumentException.class,
-                    () -> new Window(seconds, 0.02, 0.008, 0.0035, 1.0), seconds + " s");
+                    () -> new Window(seconds, 0.02, 0.008, 0.0035, 0.0035, 1.0), seconds + " s");
         }
     }
 
     @Test
     void rejectsAPercentageWrittenAsANumber() {
-        assertThrows(IllegalArgumentException.class, () -> new Window(60, 2, 0.008, 0.0035, 1));
-        assertThrows(IllegalArgumentException.class, () -> new Window(60, 0.02, 0.8, 35, 1));
+        assertThrows(IllegalArgumentException.class, () -> new Window(60, 2, 0.008, 0.0035, 0.0035, 1));
+        assertThrows(IllegalArgumentException.class, () -> new Window(60, 0.02, 0.8, 35, 0.0035, 1));
+        assertThrows(IllegalArgumentException.class, () -> new Window(60, 0.02, 0.8, 0.0035, 35, 1));
         assertThrows(IllegalArgumentException.class, () -> new BusyPeriods(3, 60, 15, 2));
     }
 
@@ -58,7 +59,7 @@ class DetectionSettingsTest {
 
     @Test
     void aReplayOfBarsLeavesOutShorterWindowsAndTheConfirmation() {
-        Window tens = new Window(10, 0.01, 0.004, 0.0015, 0.8);
+        Window tens = new Window(10, 0.01, 0.004, 0.0015, 0.0015, 0.8);
         DetectionSettings settings = settings(List.of(tens, MINUTE), 2, 6, 12);
 
         assertEquals(settings(List.of(tens, MINUTE), 0, 6, 12), settings.forBars(10));

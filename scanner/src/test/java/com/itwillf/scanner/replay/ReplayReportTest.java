@@ -140,6 +140,6 @@ class ReplayReportTest {
                 List.of(new Venue("binance", coin + "USDT", change, 12.5, "https://example.com")),
                 new Market(0.1, 0.3, 0.2), "https://example.com", null, false);
         report.changed(new TrackedEvent(event, new EventMemory(coin + "USDT", Map.of(), 1, 1, 0, 0,
-                EventMemory.NOT_INTERRUPTED, Map.of(), 1, 1, EventMemory.NOT_PAST_START, null, null)));
+                EventMemory.NOT_INTERRUPTED, Map.of(), 1, 1, EventMemory.NOT_PAST_START, null, null, false)));
     }
 }

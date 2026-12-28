@@ -28,6 +28,8 @@ final class CoinEvent {
     private final long startMs;
     private final long detectedMs;
     private final Instant listedAt;
+    /** Whether it took over the start of a move the other way. */
+    private final boolean afterOpposite;
     /** Dollars at the start, by symbol. */
     private final Map<String, Double> startPrices;
     private final MarketSince market;
@@ -59,7 +61,8 @@ final class CoinEvent {
 
     /** @param startPrices of the coin's pairs, with that of the detected one */
     CoinEvent(UUID id, Detection first, long startMs, Map<String, Double> startPrices,
-              long nowMs, Prices prices) {
+              boolean afterOpposite, long nowMs, Prices prices) {
+        this.afterOpposite = afterOpposite;
         this.id = id;
         this.startMs = startMs;
         this.startPrices = new HashMap<>(startPrices);
@@ -82,6 +85,7 @@ final class CoinEvent {
     CoinEvent(TrackedEvent stored) {
         Event event = stored.event();
         EventMemory memory = stored.memory();
+        afterOpposite = memory.afterOpposite();
         id = event.id();
         coin = event.coin();
         startMs = event.startedAt().toEpochMilli();
@@ -109,6 +113,29 @@ final class CoinEvent {
     static Direction directionOf(Detection detection) {
         return !detection.price() ? Direction.NONE
                 : detection.change() < 0 ? Direction.DOWN : Direction.UP;
+    }
+
+    /**
+     * A window that began before an event of this start and direction also has the way back to the
+     * start, which is the end of the move before. Only what is beyond the start counts.
+     */
+    static Detection beyondStart(Detection detection, long startMs, Direction direction,
+                                 double startPrice, Prices prices) {
+        long windowStartMs = detection.atMs() - detection.windowSeconds() * 1_000L;
+        int side = direction == Direction.DOWN ? -1 : 1;
+        double whole = side * detection.change();
+        if (windowStartMs >= startMs || !(whole > 0)) {
+            return detection;
+        }
+        double beyond = side * (prices.priceAt(detection.pair(), detection.atMs()) / startPrice - 1);
+        return beyond < whole
+                ? detection.withShareOfChange(Math.max(0, beyond) / whole) : detection;
+    }
+
+    /** What of a detection counts for this event. */
+    Detection counted(Detection detection, Prices prices) {
+        return !afterOpposite ? detection : beyondStart(detection, startMs, direction(),
+                startPrices(detection.pair(), prices).get(detection.pair().symbol()), prices);
     }
 
     // Every second
@@ -361,6 +388,6 @@ final class CoinEvent {
                 lead.extremeMs(), lastDetectionMs,
                 isInterrupted() ? knownMs : EventMemory.NOT_INTERRUPTED, market.atStart(),
                 lead.buyVolume(), lead.totalVolume(), lead.pastStartMs(),
-                lead.highest(), lead.lowest());
+                lead.highest(), lead.lowest(), afterOpposite);
     }
 }

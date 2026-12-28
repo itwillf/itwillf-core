@@ -206,6 +206,31 @@ class DetectorTest {
     }
 
     @Test
+    void theLeadersHaveTheirOwnPriceFloor() {
+        DetectionSettings usual = TestSettings.DEFAULT;
+        // Above what is normal for any of them, so that only the floors decide.
+        List<DetectionSettings.Window> windows = usual.windows().stream().map(window ->
+                new DetectionSettings.Window(window.seconds(), window.minMove(), window.minMoveLeader(),
+                        0.05, 0.02, 1)).toList();
+        TradingFloor own = new TradingFloor(new DetectionSettings(windows, usual.minDayVolumeUsd(),
+                usual.minWindowVolumeUsd(), usual.minWindowTrades(), usual.minVolumeMultiple(),
+                usual.volumeFloor(), usual.volumeFactor(), usual.confirmSeconds(), usual.pageBar(),
+                usual.alertBar(), usual.busyPeriods()));
+        own.open();
+        for (Instrument pair : List.of(BTC, ETH, COIN)) {
+            own.trading.move(pair, 0.04, 10);
+        }
+
+        List<Detection> found = own.run(12);
+
+        for (Instrument pair : List.of(BTC, ETH, COIN)) {
+            double score = found.stream().filter(d -> d.pair().equals(pair))
+                    .mapToDouble(Detection::priceScore).max().orElseThrow();
+            assertEquals(pair.equals(COIN) ? 0.8 : 2, score, 0.3, pair.symbol());
+        }
+    }
+
+    @Test
     void whatOthersDoDoesNotMakeAVolumeStronger() {
         trading.add(WBTC, 50_000, VOLUME);
         floor.open();

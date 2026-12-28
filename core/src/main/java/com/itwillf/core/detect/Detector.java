@@ -277,7 +277,7 @@ public final class Detector {
             return null;
         }
 
-        double priceSpread = Math.max(window.priceFloor(),
+        double priceSpread = Math.max(pair.leader ? window.priceFloorLeader() : window.priceFloor(),
                 Math.max(normal.priceSpread(), expectedSpread(pair, i)));
         double priceScore = Math.max(0, direction * (change - expected) / priceSpread);
         double volumeScore = Double.isNaN(multiple)
@@ -301,8 +301,7 @@ public final class Detector {
             priceScore = direction * change >= minMove
                     ? 0 : Math.min(priceScore, direction * change / priceSpread);
         }
-        double strength = window.factor() * (Math.max(priceScore, volumeScore)
-                + Math.min(priceScore, volumeScore) / 2);
+        double strength = window.factor() * Detection.combined(priceScore, volumeScore);
         // A volume may have been unusual for long before the price moved.
         Streak streak = price ? priceStreak : volumeStreak;
         long endMs = end * SECOND_MS;

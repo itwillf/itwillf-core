@@ -151,7 +151,7 @@ For each pair and window, keep the distribution of price change and of volume ov
 
 Each second, for every pair and window:
 
-- **Price score** = (pair's change − market's change) ÷ the largest of: the pair's normal spread, the spread across all coins right now, and a fixed floor.
+- **Price score** = (pair's change − market's change) ÷ the largest of: the pair's normal spread, the spread across all coins right now, and a fixed floor **(tune)**, which is lower for BTC and ETH.
 - **Volume score** = the same calculation on the logarithm of volume compared with usual.
 
 "Market's change" is the median across liquid coins, or the tracked coin or stock group from section 5.2. The two market terms do the noise control: when everything falls together, no single coin stands out, and in a volatile market the bar rises by itself.
@@ -344,7 +344,7 @@ Structured logs, and metrics for trades per second, feed delay, late and lost tr
 **Launch is public straight away, with no private trial** (decided 2026-12-22). The page goes live with build step 3 and Telegram with step 5. These run first, as part of the build:
 
 1. Load test on the chosen machine size: 3,000 pairs at 5,000 trades a second for an hour, with a one-minute burst of 20,000, and no lost trades, no CPU throttling, and at most half the CPU burst balance used. These rates are assumptions; replace them with twice the measured peak once real traffic is known. Then fix the machine size, within the cost target in section 3.
-2. Choose the first settings by replaying Binance's public archive of one-second candles, aiming for the targets in section 7.3. Done on 2026-12-28 with 15 days: one to learn what is normal, ten to choose the settings and four to check them ([result](../docs/tuning/2026-12-step-3.md)). Production backfills only the past 24 hours. Bybit candles carry no buy/sell split, so buyer share stays empty for backfilled data.
+2. Choose the first settings by replaying Binance's public archive of one-second candles, aiming for the targets in section 7.3. Done on 2026-12-28 with 15 days: one to learn what is normal, ten to choose the settings and four to check them; two rules were changed after that check ([result](../docs/tuning/2026-12-step-3.md)). Production backfills only the past 24 hours. Bybit candles carry no buy/sell split, so buyer share stays empty for backfilled data.
 
 The first settings are informed guesses, especially for the 10 s and 30 s windows, so early alert volume may be off. Settings are tuned in public: review them after 3 days, after 14 days (replaying the 10-second history still kept), and whenever a week falls outside the target.
 

@@ -47,6 +47,8 @@ class DetectionPropertiesTest {
         assertFails("itwillf.detection.page-bar is missing", "--itwillf.detection.page-bar=");
         assertFails("itwillf.detection.windows.120.min-move is missing",
                 "--itwillf.detection.windows.120.factor=1");
+        assertFails("itwillf.detection.windows.60.price-floor-leader is missing",
+                "--itwillf.detection.windows.60.price-floor-leader=");
     }
 
     @Test

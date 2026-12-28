@@ -391,7 +391,7 @@ class EventBookTest {
                 List.of(new Venue("binance", "OLDUSDT", 1, null, "u")), null, "u", null, false);
         return new TrackedEvent(event, new EventMemory("OLDUSDT", Map.of("OLDUSDT", 1.0), 1, 0,
                 ms(alerted), ms(alerted), EventMemory.NOT_INTERRUPTED, Map.of(), 0, 0,
-                EventMemory.NOT_PAST_START, null, null));
+                EventMemory.NOT_PAST_START, null, null, false));
     }
 
     // Rule 5
@@ -607,15 +607,15 @@ class EventBookTest {
     @Test
     void aMoveTheOtherWayChangesNothingBeforeItIsPastTheStart() {
         pump(8);
-        second(12, 104, move(XYZ, 12, -0.05, 30));
-        second(14, 99.1, move(XYZ, 14, -0.09, 30));
+        second(12, 104, move(XYZ, 12, -0.05, 60));
+        second(14, 99.1, move(XYZ, 14, -0.09, 60));
 
         assertEquals(1, events().size());
         assertEquals(8, lastEvent().strength());
         assertEquals(Direction.UP, lastEvent().direction());
         assertEquals(Phase.FADING, lastEvent().phase());
 
-        second(15, 99, move(XYZ, 15, -0.09, 30));
+        second(15, 99, move(XYZ, 15, -0.09, 60));
         assertEquals(2, events().size());
     }
 
@@ -625,7 +625,7 @@ class EventBookTest {
         second(11, 106);
         second(12, 101, move(XYZ, 12, -0.08, 15));
         second(13, 99.5, move(XYZ, 13, -0.09, 15));
-        List<TrackedEvent> changed = second(14, 96, move(XYZ, 14, -0.13, 15));
+        List<TrackedEvent> changed = second(14, 96, move(XYZ, 14, -0.13, 20));
 
         assertEquals(2, changed.size());
         Event closed = changed.get(0).event();
@@ -640,6 +640,61 @@ class EventBookTest {
         assertEquals(Phase.BUILDING, down.phase());
         assertEquals(100.0, changed.get(1).memory().startPrices().get("XYZUSDT"));
         assertEquals(2, events().size());
+    }
+
+    @Test
+    void aMoveTheOtherWayCountsOnlyBeyondTheStart() {
+        for (boolean restarted : new boolean[] {false, true}) {
+            book = newBook(1);
+            reports.clear();
+            pump(8);
+            // 4 of the 13% are beyond the start, too few for the page with a strength of 19.
+            second(14, 96, move(XYZ, 14, -0.13, 19));
+            assertEquals(1, events().size());
+
+            second(15, 96, move(XYZ, 15, -0.13, 26));
+            assertEquals(2, events().size());
+            assertEquals(Direction.DOWN, lastEvent().direction());
+            assertEquals(at(14), lastEvent().startedAt());
+            assertEquals(8, lastEvent().strength(), 1e-9);
+            assertEquals(Level.MOVE, lastEvent().level());
+            if (restarted) {
+                restart();
+                second(16, 96);
+            }
+
+            // It grows as the move goes on.
+            second(17, 95, move(XYZ, 17, -0.1, 20));
+            assertEquals(10, lastEvent().strength(), 1e-9);
+            assertEquals(Level.MOVE, lastEvent().level());
+            second(20, 92, move(XYZ, 20, -0.16, 32));
+            assertEquals(16, lastEvent().strength(), 1e-9);
+            assertEquals(Level.ALERT, lastEvent().level());
+        }
+    }
+
+    @Test
+    void aMoveThatBeganBeyondTheStartCountsInFull() {
+        pump(8);
+        second(14, 96, move(XYZ, 14, -0.13, 26));
+        second(22, 95.5, move(XYZ, 22, -0.09, 18));
+        assertEquals(9, lastEvent().strength(), 1e-9);
+
+        second(24, 95, move(XYZ, 24, -0.1, 11));
+
+        assertEquals(11, lastEvent().strength());
+    }
+
+    @Test
+    void theVolumeOfAMoveTheOtherWayCountsInFull() {
+        pump(8);
+        // A price score of 13 and a volume score of 10, in a window with the factor 0.8.
+        Detection both = move(XYZ, 14, -0.13, 13);
+        second(14, 96, new Detection(XYZ, "XYZ", 10, both.startMs(), both.atMs(), 100, -0.13, true,
+                true, 13, 10, 0.8 * 18, 8, 0.6, true, -1));
+
+        assertEquals(2, events().size());
+        assertEquals(0.8 * (10 + 4 / 2.0), lastEvent().strength(), 1e-9);
     }
 
     @Test
@@ -690,7 +745,7 @@ class EventBookTest {
         prices.set(XYZ_BTC, ms(400), 98);
         pass(310, 399);
 
-        second(400, move(XYZ_BTC, 400, -0.1, 9));
+        second(400, move(XYZ_BTC, 400, -0.1, 45));
 
         assertEquals(2, events().size());
         assertEquals(first.id(), events().getFirst().id());
@@ -704,7 +759,7 @@ class EventBookTest {
         prices.set(BTC, ms(10), 101);
         second(10, move(BTC, 10, 0.01, 8));
         prices.set(BTC, ms(11), 99.6);
-        second(11, move(BTC, 11, -0.014, 8));
+        second(11, move(BTC, 11, -0.014, 30));
 
         assertEquals(2, events().size());
     }
@@ -721,7 +776,7 @@ class EventBookTest {
                 second(330, 115, move(XYZ, 330, 0.04, 8));
                 assertEquals(Direction.UP, lastEvent().direction());
                 pass(330, 630);
-                second(790, 108, move(XYZ, 790, -0.05, 8));
+                second(790, 108, move(XYZ, 790, -0.05, 17));
                 assertEquals(3, events().size());
                 assertEquals(-100 * 2 / 110.0, lastEvent().priceChangePct(), 1e-9);
                 pass(790, 1_100);
@@ -746,7 +801,7 @@ class EventBookTest {
         pass(10, 400);
         assertEquals(EndReason.DATA_LOST, lastEvent().endReason());
         second(410, 113, from(110, move(XYZ, 410, 0.03, 8)));
-        second(420, 108, from(113, move(XYZ, 420, -0.04, 8)));
+        second(420, 108, from(113, move(XYZ, 420, -0.04, 16)));
         assertEquals(3, events().size());
         assertEquals(Direction.DOWN, lastEvent().direction());
         pass(420, 720);

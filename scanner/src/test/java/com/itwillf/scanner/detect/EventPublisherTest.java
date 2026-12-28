@@ -204,7 +204,7 @@ class EventPublisherTest {
     static TrackedEvent event(UUID id, String coin, Level level, Phase phase, int updatedAfter) {
         return new TrackedEvent(EventSamples.pump(id, coin, level, phase, START, START.plusSeconds(updatedAfter)),
                 new EventMemory("ABCUSDT", Map.of("ABCUSDT", 1.0), 1.2, 0, 1_000, 2_000,
-                        EventMemory.NOT_INTERRUPTED, Map.of(), 1, 2, EventMemory.NOT_PAST_START, null, null));
+                        EventMemory.NOT_INTERRUPTED, Map.of(), 1, 2, EventMemory.NOT_PAST_START, null, null, false));
     }
 
     private Event stored(UUID id) {
