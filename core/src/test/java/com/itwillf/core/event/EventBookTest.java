@@ -1,0 +1,1001 @@
+package com.itwillf.core.event;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.itwillf.core.detect.Detection;
+import com.itwillf.core.detect.TestSettings;
+import com.itwillf.core.market.Instrument;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.IntToDoubleFunction;
+import java.util.function.Supplier;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/** Times are seconds after T0. XYZ costs 100 until a test says otherwise. */
+class EventBookTest {
+
+    private static final long T0 = 1_800_000_000_000L;
+    private static final Instrument XYZ = pair("XYZ", "USDT");
+    private static final Instrument XYZ_BTC = pair("XYZ", "BTC");
+    private static final Instrument XYZ_TRY = pair("XYZ", "TRY");
+    private static final Instrument OTHER = pair("OTHER", "USDT");
+    private static final Instrument BTC = pair("BTC", "USDT");
+    private static final Instrument ETH = pair("ETH", "USDT");
+    private static final int MINUTE = 60;
+
+    private final FakePrices prices = new FakePrices();
+    private final List<TrackedEvent> reports = new ArrayList<>();
+    private EventBook book = newBook(1);
+
+    private static Instrument pair(String base, String quote) {
+        return new Instrument("binance", base + quote, base, quote);
+    }
+
+    private static EventBook newBook(long firstId) {
+        long[] next = {firstId};
+        Supplier<UUID> ids = () -> new UUID(0, next[0]++);
+        return new EventBook("binance", TestSettings.DEFAULT, ids);
+    }
+
+    @BeforeEach
+    void watchPairs() {
+        prices.watch("XYZ", XYZ, 100);
+        prices.watch("XYZ", XYZ_BTC, 100);
+        prices.watch("XYZ", XYZ_TRY, 100);
+        for (Instrument pair : List.of(OTHER, BTC, ETH)) {
+            prices.watch(pair.base(), pair, 100);
+            prices.liquid.put(pair.base(), pair);
+        }
+        prices.liquid.put("XYZ", XYZ);
+        prices.crypto.add("OTHER");
+    }
+
+    // Detections
+
+    private static long ms(int second) {
+        return T0 + second * 1_000L;
+    }
+
+    private static Instant at(int second) {
+        return Instant.ofEpochMilli(ms(second));
+    }
+
+    /** Of the price, in the 10 s until this second. */
+    private static Detection move(Instrument pair, int second, double change, double strength) {
+        return detection(pair, second, 10, change, true, false, strength);
+    }
+
+    private static Detection busy(Instrument pair, int second, double strength) {
+        return detection(pair, second, 10, 0, false, true, strength);
+    }
+
+    private static Detection detection(Instrument pair, int second, int window, double change,
+                                       boolean price, boolean volume, double strength) {
+        boolean dollars = pair.quote().equals("USDT");
+        return new Detection(pair, pair.base(), window, ms(second - window), ms(second), 100,
+                change, price, volume, price ? strength : 0, volume ? strength : 0, strength, 8,
+                0.6, dollars, -1);
+    }
+
+    // Seconds
+
+    private List<TrackedEvent> second(int second, Detection... detections) {
+        prices.now(ms(second));
+        List<TrackedEvent> changed = book.second(ms(second), List.of(detections), prices);
+        reports.addAll(changed);
+        return changed;
+    }
+
+    private List<TrackedEvent> second(int second, double price, Detection... detections) {
+        prices.set(XYZ, ms(second), price);
+        return second(second, detections);
+    }
+
+    /** Every second after the first until the last, with a weak detection of XYZ in each. */
+    private void keepAlive(int from, int to) {
+        for (int s = from + 1; s <= to; s++) {
+            second(s, move(XYZ, s, 0.02, 1));
+        }
+    }
+
+    private void pass(int from, int to) {
+        for (int s = from + 1; s <= to; s++) {
+            second(s);
+        }
+    }
+
+    /** From 100 at 0 to 110 at 10, where it is detected. */
+    private Event pump(double strength) {
+        for (int s = 1; s < 10; s++) {
+            second(s, 100 + s);
+        }
+        List<TrackedEvent> opened = second(10, 110, move(XYZ, 10, 0.1, strength));
+        assertEquals(1, opened.size());
+        return opened.getFirst().event();
+    }
+
+    private Event busyEvent() {
+        prices.trades(XYZ, ms(0), 10_000);
+        return second(10, busy(XYZ, 10, 8)).getFirst().event();
+    }
+
+    private TrackedEvent last() {
+        return reports.getLast();
+    }
+
+    private Event lastEvent() {
+        return last().event();
+    }
+
+    /** The last state of each event, in the order they were opened. */
+    private List<Event> events() {
+        Map<UUID, Event> latest = new LinkedHashMap<>();
+        reports.forEach(report -> latest.put(report.event().id(), report.event()));
+        return List.copyOf(latest.values());
+    }
+
+    // Rule 1
+
+    @Test
+    void aDetectionAtThePageBarOpensAnEvent() {
+        second(9, 109, move(XYZ, 9, 0.09, 5.99));
+        assertTrue(reports.isEmpty());
+
+        Event event = second(10, 110, move(XYZ, 10, 0.1, 6)).getFirst().event();
+
+        assertEquals(new UUID(0, 1), event.id());
+        assertEquals("XYZ", event.coin());
+        assertEquals(Level.MOVE, event.level());
+        assertEquals(Phase.BUILDING, event.phase());
+        assertEquals(Direction.UP, event.direction());
+        assertEquals("🔺 Unusual buying on XYZ", event.headline());
+        assertEquals(at(0), event.startedAt());
+        assertEquals(at(10), event.detectedAt());
+        assertEquals(at(10), event.updatedAt());
+        assertNull(event.alertedAt());
+        assertNull(event.endedAt());
+        assertNull(event.endReason());
+        assertNull(event.listedAt());
+        assertEquals(10, event.priceChangePct(), 1e-9);
+        assertEquals(10, event.peakPriceChangePct(), 1e-9);
+        assertEquals(8.0, event.volumeMultiple());
+        assertEquals(10, event.windowSeconds());
+        assertEquals(60, event.buySharePct(), 1e-9);
+        assertEquals(6, event.strength());
+        assertFalse(event.dataInterrupted());
+        assertEquals(Links.chart(XYZ), event.chartUrl());
+        assertEquals(1, event.venues().size());
+        assertEquals(Links.trade(XYZ), event.venues().getFirst().url());
+        assertEquals(Map.of("XYZUSDT", 100.0, "XYZBTC", 100.0, "XYZTRY", 100.0),
+                last().memory().startPrices());
+    }
+
+    @Test
+    void aCoinHasOneOpenEventAndCoinsAreSeparate() {
+        pump(8);
+        second(11, move(XYZ, 11, 0.1, 9), move(OTHER, 11, 0.05, 8));
+
+        assertEquals(List.of("XYZ", "OTHER"), events().stream().map(Event::coin).toList());
+    }
+
+    @Test
+    void aFirstHourWithoutUsualVolumeShowsNoMultiple() {
+        Detection listed = new Detection(XYZ, "XYZ", 10, ms(0), ms(10), 100, 0.1, true, false,
+                8, 0, 8, Double.NaN, 0.6, true, ms(-600));
+
+        Event event = second(10, 110, listed).getFirst().event();
+
+        assertNull(event.volumeMultiple());
+        assertNull(event.venues().getFirst().volumeMultiple());
+        assertEquals(at(-600), event.listedAt());
+    }
+
+    @Test
+    void aPairWhosePriceIsNotInDollarsIsNamedAsAWhole() {
+        Instrument source = pair("USDT", "TRY");
+        prices.watch("USDT/TRY", source, 35);
+        prices.set(source, ms(10), 36.4);
+
+        Event event = second(10, new Detection(source, "USDT/TRY", 10, ms(0), ms(10), 35, 0.04,
+                true, false, 13, 0, 13, 2, 0.6, false, -1)).getFirst().event();
+
+        assertEquals("🔺 Unusual buying on USDT/TRY", event.headline());
+        assertEquals(4, event.priceChangePct(), 1e-9);
+        assertEquals(Level.ALERT, event.level());
+        assertEquals("https://www.binance.com/en/trade/USDT_TRY?type=spot",
+                event.venues().getFirst().url());
+        assertEquals("https://www.tradingview.com/chart/?symbol=BINANCE:USDTTRY",
+                event.chartUrl());
+    }
+
+    // Rule 2
+
+    @Test
+    void theStrongestPairLeads() {
+        prices.set(XYZ_BTC, ms(10), 108);
+        prices.set(XYZ_TRY, ms(10), 106);
+
+        second(10, move(XYZ_TRY, 10, 0.06, 7), move(XYZ_BTC, 10, 0.08, 9));
+
+        assertEquals("XYZBTC", last().memory().leadSymbol());
+        assertEquals(8, lastEvent().priceChangePct(), 1e-9);
+    }
+
+    @Test
+    void aLiquidDollarPairLeadsBeforeAStrongerOne() {
+        prices.set(XYZ_BTC, ms(10), 108);
+
+        second(10, 107, move(XYZ_BTC, 10, 0.08, 9), move(XYZ, 10, 0.07, 7));
+
+        assertEquals("XYZUSDT", last().memory().leadSymbol());
+        assertEquals(7, lastEvent().priceChangePct(), 1e-9);
+        assertEquals(9, lastEvent().strength());
+    }
+
+    @Test
+    void theLeadPassesToALiquidDollarPairDetectedLater() {
+        prices.watch("XYZ", XYZ, 102);
+        prices.set(XYZ_BTC, ms(10), 110);
+        second(10, move(XYZ_BTC, 10, 0.1, 9));
+        assertEquals("XYZBTC", last().memory().leadSymbol());
+        pass(10, 14);
+
+        second(15, 110.16, move(XYZ, 15, 0.08, 7));
+
+        assertEquals("XYZUSDT", last().memory().leadSymbol());
+        assertEquals(8, lastEvent().priceChangePct(), 1e-9);
+        assertEquals(8, lastEvent().peakPriceChangePct(), 1e-9);
+        assertEquals(at(0), lastEvent().startedAt());
+        assertEquals(List.of("XYZUSDT", "XYZBTC"),
+                lastEvent().venues().stream().map(Venue::pair).toList());
+    }
+
+    @Test
+    void aLeadThatPassesLongAfterTheStartKeepsThePeak() {
+        prices.set(XYZ_BTC, ms(10), 110);
+        second(10, move(XYZ_BTC, 10, 0.1, 9));
+        for (int s = 11; s < 500; s++) {
+            second(s, move(XYZ_BTC, s, 0.1, 5));
+        }
+
+        second(500, 109, move(XYZ, 500, 0.08, 7));
+
+        assertEquals(9, lastEvent().priceChangePct(), 1e-9);
+        assertEquals(10, lastEvent().peakPriceChangePct(), 1e-9);
+        assertEquals(Phase.PEAKING, lastEvent().phase());
+    }
+
+    // Rule 3
+
+    @Test
+    void theStrongestDetectionGivesTheNumbersAndTheHeadline() {
+        pump(8);
+        prices.buyShare = 0;
+        for (int s = 11; s <= 60; s++) {
+            second(s, detection(XYZ, s, 30, 0.1, true, false, 7));
+        }
+        assertEquals("🔺 Unusual buying on XYZ", lastEvent().headline());
+        assertEquals(10, lastEvent().windowSeconds());
+
+        second(61, new Detection(XYZ, "XYZ", 60, ms(1), ms(61), 100, 0.1, true, true,
+                9, 0, 9, 12, 0, true, -1));
+
+        assertEquals("🔺 Sharp rise on XYZ", lastEvent().headline());
+        assertEquals(60, lastEvent().windowSeconds());
+        assertEquals(12.0, lastEvent().volumeMultiple());
+        assertEquals(9, lastEvent().strength());
+    }
+
+    // Rule 4
+
+    @Test
+    void anEventBecomesAnAlertAtTheAlertBar() {
+        pump(8);
+        second(11, 111, move(XYZ, 11, 0.1, 11.9));
+        assertEquals(Level.MOVE, lastEvent().level());
+
+        Event alert = second(12, 112, move(XYZ, 12, 0.1, 12)).getFirst().event();
+        assertEquals(Level.ALERT, alert.level());
+        assertEquals(at(12), alert.alertedAt());
+
+        second(20, 113, move(XYZ, 20, 0.1, 7));
+        assertEquals(Level.ALERT, lastEvent().level());
+        assertEquals(at(12), lastEvent().alertedAt());
+    }
+
+    @Test
+    void aFadingEventIsNotPromoted() {
+        pump(8);
+        second(11, 105);
+
+        second(12, 106, move(XYZ, 12, 0.05, 20));
+
+        assertEquals(Phase.FADING, lastEvent().phase());
+        assertEquals(Level.MOVE, lastEvent().level());
+        assertNull(lastEvent().alertedAt());
+        second(13, 112, move(XYZ, 13, 0.1, 13));
+        assertEquals(Level.ALERT, lastEvent().level());
+    }
+
+    @Test
+    void anotherPairMakesNoAlertIfTheCoinHasALiquidDollarPair() {
+        prices.set(XYZ_BTC, ms(10), 110);
+        second(10, move(XYZ_BTC, 10, 0.1, 30));
+        assertEquals(Level.MOVE, lastEvent().level());
+
+        prices.liquid.remove("XYZ");
+        second(11, move(XYZ_BTC, 11, 0.1, 30));
+        assertEquals(Level.ALERT, lastEvent().level());
+    }
+
+    @Test
+    void theAlertBarRisesInBusyPeriods() {
+        List<Detection> three = new ArrayList<>();
+        for (String coin : List.of("A", "B", "C")) {
+            prices.watch(coin, pair(coin, "USDT"), 100);
+            prices.set(pair(coin, "USDT"), ms(5), 110);
+            three.add(move(pair(coin, "USDT"), 5, 0.1, 12));
+        }
+        second(5, three.toArray(Detection[]::new));
+        assertEquals(3, events().stream().filter(e -> e.level() == Level.ALERT).count());
+
+        assertEquals(Level.MOVE, pump(13).level());
+        second(11, 111, move(XYZ, 11, 0.1, 13.8));
+        assertEquals(Level.ALERT, lastEvent().level());
+    }
+
+    @Test
+    void anEventHeldBackIsPromotedOnceTheBarIsNormalAgain() {
+        List<TrackedEvent> earlier = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            earlier.add(endedAlert(i, -55 * MINUTE));
+        }
+        book.resume(earlier);
+        assertEquals(Level.MOVE, pump(13).level());
+        for (int s = 11; s <= 5 * MINUTE + 1; s++) {
+            second(s, 110 + s * 0.01, move(XYZ, s, 0.1, 13));
+        }
+
+        Event promoted = reports.stream().map(TrackedEvent::event)
+                .filter(event -> event.level() == Level.ALERT).findFirst().orElseThrow();
+        assertEquals(at(5 * MINUTE), promoted.alertedAt());
+    }
+
+    private static TrackedEvent endedAlert(int id, int alerted) {
+        Event event = new Event(new UUID(9, id), 5, "OLD" + id, Level.ALERT, Phase.OVER,
+                Direction.UP, "h", at(alerted), at(alerted), at(alerted), at(alerted + 300),
+                at(alerted + 300), EndReason.QUIET, 1, 1, null, 10, null, 12,
+                List.of(new Venue("binance", "OLDUSDT", 1, null, "u")), null, "u", null, false);
+        return new TrackedEvent(event, new EventMemory("OLDUSDT", Map.of("OLDUSDT", 1.0), 1, 0,
+                ms(alerted), ms(alerted), EventMemory.NOT_INTERRUPTED, Map.of(), 0, 0));
+    }
+
+    // Rule 5
+
+    @Test
+    void anEventPeaksAfterAMinuteWithoutAnExtreme() {
+        pump(8);
+        keepAlive(10, 69);
+        assertEquals(Phase.BUILDING, lastEvent().phase());
+
+        keepAlive(69, 70);
+        assertEquals(Phase.PEAKING, lastEvent().phase());
+        assertEquals(at(70), lastEvent().updatedAt());
+
+        second(71, 110.5);
+        assertEquals(Phase.BUILDING, lastEvent().phase());
+    }
+
+    @Test
+    void anEventFadesOnceMoreThanAQuarterIsGivenBack() {
+        pump(8);
+        second(11, 107.6);
+        second(12, 107.5);
+        assertEquals(Phase.BUILDING, lastEvent().phase());
+
+        assertEquals(Phase.FADING, second(13, 107.4).getFirst().event().phase());
+    }
+
+    @Test
+    void aFadingEventStaysSoUntilANewExtreme() {
+        pump(8);
+        second(11, 107.4);
+        second(12, 109.9);
+        second(14, 110);
+        assertEquals(Phase.FADING, lastEvent().phase());
+
+        second(15, 110.1);
+        assertEquals(Phase.BUILDING, lastEvent().phase());
+    }
+
+    @Test
+    void aFallIsJudgedTheOtherWayRound() {
+        second(10, 90, move(XYZ, 10, -0.1, 8));
+        assertEquals(Direction.DOWN, lastEvent().direction());
+        assertEquals("🔻 Sharp drop on XYZ", lastEvent().headline());
+        assertEquals(-10, lastEvent().peakPriceChangePct(), 1e-9);
+
+        second(11, 92.4);
+        assertEquals(Phase.BUILDING, lastEvent().phase());
+        second(12, 92.6);
+        assertEquals(Phase.FADING, lastEvent().phase());
+        second(13, 89);
+        assertEquals(Phase.BUILDING, lastEvent().phase());
+    }
+
+    @Test
+    void anEventWithVolumeOnlyGoesByVolume() {
+        Event event = busyEvent();
+        assertEquals(Direction.NONE, event.direction());
+        assertEquals("🔹 Unusual volume on XYZ", event.headline());
+        assertEquals(Phase.BUILDING, event.phase());
+
+        prices.trades(XYZ, ms(10), 5_000);
+        pass(10, 69);
+        assertEquals(Phase.BUILDING, lastEvent().phase());
+        pass(69, 70);
+        assertEquals(Phase.PEAKING, lastEvent().phase());
+        prices.trades(XYZ, ms(70), 4_900);
+        pass(70, 80);
+        assertEquals(Phase.FADING, lastEvent().phase());
+        prices.trades(XYZ, ms(80), 11_000);
+        pass(80, 90);
+        assertEquals(Phase.BUILDING, lastEvent().phase());
+    }
+
+    @Test
+    void anEventWithVolumeOnlyThatGainsAMoveGoesByPrice() {
+        busyEvent();
+        prices.trades(XYZ, ms(10), 0);
+
+        second(20, 104, move(XYZ, 20, 0.04, 7));
+
+        assertEquals(1, events().size());
+        assertEquals(Direction.UP, lastEvent().direction());
+        assertEquals("🔺 Unusual buying on XYZ", lastEvent().headline());
+        assertEquals(Phase.BUILDING, lastEvent().phase());
+        assertEquals(at(0), lastEvent().startedAt());
+        assertEquals(8, lastEvent().strength());
+        second(21, 102.9);
+        assertEquals(Phase.FADING, lastEvent().phase());
+    }
+
+    @Test
+    void anEventNeverSaysTheOppositeOfItsPrice() {
+        busyEvent();
+        second(20, 95);
+
+        second(25, 97, move(XYZ, 25, 0.02, 7));
+
+        assertEquals(Direction.NONE, lastEvent().direction());
+    }
+
+    // Rule 6
+
+    @Test
+    void anEventIsOverAfterFiveQuietMinutes() {
+        pump(8);
+        pass(10, 309);
+        assertNull(lastEvent().endedAt());
+
+        Event over = second(310).getFirst().event();
+
+        assertEquals(Phase.OVER, over.phase());
+        assertEquals(EndReason.QUIET, over.endReason());
+        assertEquals(at(310), over.endedAt());
+        int count = reports.size();
+        pass(310, 400);
+        assertEquals(count, reports.size());
+    }
+
+    @Test
+    void aWeakDetectionKeepsAnEventFromGoingQuiet() {
+        pump(8);
+        pass(10, 299);
+        second(300, move(XYZ, 300, 0.02, 0.5));
+        pass(300, 599);
+        assertNull(lastEvent().endedAt());
+
+        second(600);
+        assertEquals(EndReason.QUIET, lastEvent().endReason());
+    }
+
+    // Rule 7
+
+    @Test
+    void theSameMoveWithinHalfAnHourReopensTheEvent() {
+        Event first = pump(8);
+        pass(10, 310);
+        pass(310, 310 + 29 * MINUTE);
+        int s = 311 + 29 * MINUTE;
+        assertTrue(second(s, 112, move(XYZ, s, 0.02, 5.9)).isEmpty());
+
+        Event again = second(s + 1, 113, move(XYZ, s + 1, 0.03, 7)).getFirst().event();
+
+        assertEquals(first.id(), again.id());
+        assertEquals(first.startedAt(), again.startedAt());
+        assertEquals(Phase.BUILDING, again.phase());
+        assertNull(again.endedAt());
+        assertNull(again.endReason());
+        assertEquals(13, again.priceChangePct(), 1e-9);
+    }
+
+    @Test
+    void theSameMoveAfterMoreThanHalfAnHourIsANewEvent() {
+        pump(8);
+        pass(10, 310 + 31 * MINUTE);
+        int s = 311 + 31 * MINUTE;
+
+        second(s, 113, move(XYZ, s, 0.03, 7));
+
+        assertEquals(2, events().size());
+    }
+
+    @Test
+    void volumeReopensOnlyAVolumeEvent() {
+        busyEvent();
+        pass(10, 310);
+        second(400, busy(XYZ, 400, 7));
+        assertEquals(1, events().size());
+        assertNull(lastEvent().endedAt());
+
+        prices.set(OTHER, ms(410), 110);
+        second(410, move(OTHER, 410, 0.1, 8));
+        pass(410, 710);
+        second(800, busy(OTHER, 800, 7));
+        assertEquals(3, events().size());
+    }
+
+    // Rule 8
+
+    @Test
+    void aMoveTheOtherWayChangesNothingBeforeItIsPastTheStart() {
+        pump(8);
+        second(12, 104, move(XYZ, 12, -0.05, 30));
+        second(14, 99.1, move(XYZ, 14, -0.09, 30));
+
+        assertEquals(1, events().size());
+        assertEquals(8, lastEvent().strength());
+        assertEquals(Direction.UP, lastEvent().direction());
+        assertEquals(Phase.FADING, lastEvent().phase());
+
+        second(15, 99, move(XYZ, 15, -0.09, 30));
+        assertEquals(2, events().size());
+    }
+
+    @Test
+    void fallThroughTheStart() {
+        Event up = pump(8);
+        second(11, 106);
+        second(12, 101, move(XYZ, 12, -0.08, 15));
+        second(13, 99.5, move(XYZ, 13, -0.09, 15));
+        List<TrackedEvent> changed = second(14, 96, move(XYZ, 14, -0.13, 15));
+
+        assertEquals(2, changed.size());
+        Event closed = changed.get(0).event();
+        assertEquals(up.id(), closed.id());
+        assertEquals(EndReason.OPPOSITE_MOVE, closed.endReason());
+        assertEquals(Phase.OVER, closed.phase());
+        Event down = changed.get(1).event();
+        assertEquals(Direction.DOWN, down.direction());
+        assertEquals(-4, down.priceChangePct(), 1e-9);
+        assertEquals(at(13), down.startedAt());
+        assertEquals(at(14), down.detectedAt());
+        assertEquals(Phase.BUILDING, down.phase());
+        assertEquals(100.0, changed.get(1).memory().startPrices().get("XYZUSDT"));
+        assertEquals(2, events().size());
+    }
+
+    @Test
+    void aWeakMoveTheOtherWayOpensNothing() {
+        pump(8);
+        second(11, 96, move(XYZ, 11, -0.13, 5.9));
+
+        assertEquals(1, events().size());
+        assertNull(lastEvent().endedAt());
+    }
+
+    @Test
+    void theStartHoldsForHalfAnHourAfterTheEvent() {
+        pump(8);
+        pass(10, 310);
+        second(400, 105, move(XYZ, 400, -0.05, 9));
+        assertEquals(1, events().size());
+
+        second(500, 99.5);
+        second(1_500, 98, move(XYZ, 1_500, -0.02, 9));
+
+        assertEquals(2, events().size());
+        assertEquals(EndReason.QUIET, events().get(0).endReason());
+        assertEquals(-2, lastEvent().priceChangePct(), 1e-9);
+        assertEquals(at(500), lastEvent().startedAt());
+    }
+
+    @Test
+    void aVolumeEventDoesNotLiftTheRuleForAMoveThatIsOver() {
+        pump(8);
+        pass(10, 310);
+        second(400, busy(XYZ, 400, 8));
+        assertEquals(2, events().size());
+
+        second(410, 105, move(XYZ, 410, -0.05, 9));
+
+        assertEquals(Direction.NONE, lastEvent().direction());
+        assertEquals(2, events().size());
+    }
+
+    @Test
+    void anEventThatIsOverDoesNotWaitForAPairThatIsGone() {
+        prices.set(XYZ_BTC, ms(10), 110);
+        Event first = pump(8);
+        pass(10, 310);
+        prices.unwatch(XYZ);
+        prices.liquid.remove("XYZ");
+        prices.set(XYZ_BTC, ms(400), 98);
+        pass(310, 399);
+
+        second(400, move(XYZ_BTC, 400, -0.1, 9));
+
+        assertEquals(2, events().size());
+        assertEquals(first.id(), events().getFirst().id());
+        assertEquals(Direction.DOWN, lastEvent().direction());
+        assertEquals(-2, lastEvent().priceChangePct(), 1e-9);
+        assertEquals(at(400), lastEvent().startedAt());
+    }
+
+    @Test
+    void theLeadersNeedASmallerMove() {
+        prices.set(BTC, ms(10), 101);
+        second(10, move(BTC, 10, 0.01, 8));
+        prices.set(BTC, ms(11), 99.6);
+        second(11, move(BTC, 11, -0.014, 8));
+
+        assertEquals(2, events().size());
+    }
+
+    @Test
+    void collapseOnHighVolumeIsFading() {
+        pump(8);
+        for (int s = 11; s <= 40; s++) {
+            second(s, 110 - (s - 10) / 6.0,
+                    detection(XYZ, s, 10, -0.03, true, true, 40), busy(XYZ, s, 30));
+        }
+
+        assertEquals(1, events().size());
+        assertEquals(Phase.FADING, lastEvent().phase());
+        assertEquals(Direction.UP, lastEvent().direction());
+    }
+
+    // Rule 9
+
+    @Test
+    void anUnknownPriceFreezesThePhase() {
+        pump(8);
+        prices.unknown(XYZ, ms(65), ms(100));
+        pass(10, 65);
+        int before = reports.size();
+        pass(65, 70);
+        assertEquals(Phase.PEAKING, lastEvent().phase());
+        assertFalse(lastEvent().dataInterrupted());
+        assertEquals(before + 1, reports.size());
+
+        Event interrupted = second(71).getFirst().event();
+        assertTrue(interrupted.dataInterrupted());
+        assertEquals(ms(65), last().memory().interruptedSinceMs());
+        prices.set(XYZ, ms(101), 105);
+        pass(71, 100);
+        assertEquals(before + 2, reports.size());
+
+        Event back = second(101).getFirst().event();
+        assertFalse(back.dataInterrupted());
+        assertEquals(Phase.FADING, back.phase());
+        assertEquals(EventMemory.NOT_INTERRUPTED, last().memory().interruptedSinceMs());
+    }
+
+    @Test
+    void anInterruptedEventIsClosedAfterFiveMinutes() {
+        pump(8);
+        prices.unknown(XYZ, ms(20), ms(1_000));
+        pass(10, 319);
+        assertTrue(lastEvent().dataInterrupted());
+        assertNull(lastEvent().endedAt());
+
+        Event lost = second(320).getFirst().event();
+        assertEquals(EndReason.DATA_LOST, lost.endReason());
+        assertEquals(Phase.OVER, lost.phase());
+        assertFalse(lost.dataInterrupted());
+    }
+
+    @Test
+    void timeWithoutDataIsNotQuietTime() {
+        pump(8);
+        prices.unknown(XYZ, ms(200), ms(400));
+        pass(10, 510);
+        assertNull(lastEvent().endedAt());
+
+        pass(510, 511);
+        assertEquals(EndReason.QUIET, lastEvent().endReason());
+    }
+
+    @Test
+    void aPairThatIsNoLongerWatchedInterruptsTheEvent() {
+        pump(8);
+        prices.unwatch(XYZ);
+        pass(10, 16);
+
+        assertTrue(lastEvent().dataInterrupted());
+    }
+
+    @Test
+    void aSlowConnectionStillGivesPhases() {
+        prices.behind(XYZ, 8_000);
+        for (int s = 1; s <= 10; s++) {
+            prices.set(XYZ, ms(s), 100 + s);
+        }
+        prices.set(XYZ, ms(11), 105);
+        pass(0, 17);
+        second(18, move(XYZ, 10, 0.1, 8));
+        assertEquals(Phase.BUILDING, lastEvent().phase());
+
+        second(19);
+        assertEquals(Phase.FADING, lastEvent().phase());
+        pass(19, 60);
+        assertFalse(lastEvent().dataInterrupted());
+    }
+
+    @Test
+    void timeNeverGoesBackwards() {
+        pump(8);
+        second(20, 111);
+        prices.set(XYZ, ms(21), 112);
+        second(22);
+        second(17, move(XYZ, 17, 0.1, 12));
+        for (int i = 1; i < reports.size(); i++) {
+            assertFalse(reports.get(i).event().updatedAt()
+                    .isBefore(reports.get(i - 1).event().updatedAt()));
+        }
+        assertEquals(at(22), lastEvent().alertedAt());
+        assertEquals(12, lastEvent().priceChangePct(), 1e-9);
+    }
+
+    @Test
+    void aDeadConnectionHoldsUpNoOtherEvent() {
+        pump(8);
+        prices.set(OTHER, ms(11), 110);
+        second(11, move(OTHER, 11, 0.1, 8));
+        prices.unknown(XYZ, ms(11), ms(2_000));
+        pass(11, 311);
+
+        assertEquals(List.of(EndReason.DATA_LOST, EndReason.QUIET),
+                events().stream().map(Event::endReason).toList());
+    }
+
+    // Rule 10
+
+    @Test
+    void numbersAreReportedEveryTwoSeconds() {
+        pump(8);
+        assertTrue(second(11, 111).isEmpty());
+        assertEquals(12, second(12, 112).getFirst().event().priceChangePct(), 1e-9);
+        assertTrue(second(13, 113).isEmpty());
+        assertEquals(13, second(14).getFirst().event().priceChangePct(), 1e-9);
+    }
+
+    @Test
+    void numbersThatLookTheSameAreNotRepeated() {
+        pump(8);
+        assertTrue(second(12, 110.4).isEmpty());
+        assertTrue(second(14, 109.96).isEmpty());
+        assertEquals(1, second(16, 110.6).size());
+        assertEquals(1, second(18, 109.9).size());
+        assertTrue(second(20, 109.92).isEmpty());
+    }
+
+    @Test
+    void changesOfTheMarketAreReportedAsThePageShowsThem() {
+        pump(8);
+        prices.set(BTC, ms(12), 100.04);
+        prices.set(ETH, ms(12), 105);
+        prices.set(OTHER, ms(12), 90.9);
+        assertEquals(1, second(12).size());
+        prices.set(BTC, ms(14), 100.06);
+        assertEquals(1, second(14).size());
+        prices.set(ETH, ms(16), 107);
+        assertTrue(second(16).isEmpty());
+    }
+
+    @Test
+    void aPhaseIsReportedAtOnce() {
+        pump(8);
+
+        assertEquals(Phase.FADING, second(11, 105).getFirst().event().phase());
+        assertEquals(Phase.BUILDING, second(12, 111).getFirst().event().phase());
+    }
+
+    @Test
+    void quietNumbersAreNotRepeated() {
+        pump(8);
+        pass(10, 69);
+
+        assertEquals(1, reports.size());
+    }
+
+    // Rule 11
+
+    @Test
+    void theMarketIsMeasuredSinceTheStart() {
+        prices.crypto.clear();
+        for (int i = 0; i < 3; i++) {
+            Instrument pair = pair("M" + i, "USDT");
+            prices.watch("M" + i, pair, 50);
+            prices.set(pair, ms(10), 50 * (1.02 + i * 0.01));
+            prices.liquid.put("M" + i, pair);
+            prices.crypto.add("M" + i);
+        }
+        prices.set(BTC, ms(10), 101);
+        prices.set(ETH, ms(10), 98);
+        pump(8);
+        Market market = lastEvent().market();
+        assertEquals(3, market.medianChangePct(), 1e-9);
+        assertEquals(1, market.btcChangePct(), 1e-9);
+        assertEquals(-2, market.ethChangePct(), 1e-9);
+
+        // Another set of liquid coins does not change what is compared.
+        prices.liquid.keySet().removeIf(coin -> coin.startsWith("M"));
+        prices.crypto.removeIf(coin -> coin.startsWith("M"));
+        second(12, 120);
+        assertEquals(3, lastEvent().market().medianChangePct(), 1e-9);
+    }
+
+    // Rule 12
+
+    @Test
+    void venuesAreTheDetectedPairs() {
+        List<Detection> detections = new ArrayList<>();
+        for (String quote : List.of("BNB", "EUR", "FDUSD", "ETH", "BRL")) {
+            Instrument pair = pair("XYZ", quote);
+            prices.watch("XYZ", pair, 100);
+            prices.set(pair, ms(10), 107);
+            detections.add(move(pair, 10, 0.07, 6));
+        }
+        second(10, detections.toArray(Detection[]::new));
+        assertEquals(5, lastEvent().venues().size());
+
+        second(12, 109, move(XYZ, 12, 0.09, 7));
+
+        List<Venue> venues = lastEvent().venues();
+        assertEquals(5, venues.size());
+        assertEquals("XYZUSDT", venues.getFirst().pair());
+        assertEquals(9, venues.getFirst().priceChangePct(), 1e-9);
+        assertEquals(7, venues.get(1).priceChangePct(), 1e-9);
+        assertEquals("binance", venues.get(1).exchange());
+    }
+
+    // Resuming
+
+    /** Rises, peaks, fades, goes quiet, reopens, and falls through its start. */
+    private Detection[] story(int s, IntToDoubleFunction price) {
+        prices.set(XYZ, ms(s), price.applyAsDouble(s));
+        prices.trades(XYZ, ms(s), 1_000 + 37 * (s % 50));
+        prices.set(BTC, ms(s), 100 + s / 300.0);
+        if (s == 10 || s == 40 || s == 600 || s == 850) {
+            return new Detection[] {move(XYZ, s, 0.05, s == 40 ? 13 : 8)};
+        }
+        if (s == 1_000 || s == 1_005) {
+            return new Detection[] {move(XYZ, s, -0.1, 9)};
+        }
+        return new Detection[0];
+    }
+
+    private static double storyPrice(int s) {
+        if (s <= 40) {
+            return 100 + s / 4.0;
+        }
+        return s < 200 ? 110 : s < 590 ? 104 : s < 900 ? 112 : Math.max(94, 112 - (s - 900) / 6.0);
+    }
+
+    @Test
+    void resumedEventGoesOn() {
+        List<TrackedEvent> whole = new ArrayList<>();
+        for (int s = 1; s <= 1_400; s++) {
+            whole.addAll(second(s, story(s, EventBookTest::storyPrice)));
+        }
+        assertEquals(List.of(EndReason.OPPOSITE_MOVE, EndReason.QUIET),
+                events().stream().map(Event::endReason).toList());
+
+        // After the last report before a restart, only what the page does not show may differ.
+        for (int stop : new int[] {10, 41, 100, 201, 341, 500, 600, 950, 1_000, 1_006, 1_306}) {
+            book = newBook(1);
+            Map<UUID, TrackedEvent> stored = new LinkedHashMap<>();
+            List<TrackedEvent> parts = new ArrayList<>();
+            for (int s = 1; s <= 1_400; s++) {
+                List<TrackedEvent> changed = second(s, story(s, EventBookTest::storyPrice));
+                parts.addAll(changed);
+                changed.forEach(event -> stored.put(event.event().id(), event));
+                if (s == stop) {
+                    book = newBook(stored.size() + 1);
+                    book.resume(List.copyOf(stored.values()));
+                }
+            }
+            assertEquals(whole.size(), parts.size(), "stopped at " + stop);
+            for (int i = 0; i < whole.size(); i++) {
+                assertSameEvent(whole.get(i).event(), parts.get(i).event(), "stopped at " + stop);
+            }
+        }
+    }
+
+    /** Sums of volumes may differ by the last digit. */
+    private static void assertSameEvent(Event expected, Event actual, String message) {
+        assertEquals(expected.buySharePct(), actual.buySharePct(), 1e-6, message);
+        assertEquals(withoutShare(expected), withoutShare(actual), message);
+    }
+
+    private static Event withoutShare(Event e) {
+        return new Event(e.id(), e.revision(), e.coin(), e.level(), e.phase(), e.direction(),
+                e.headline(), e.startedAt(), e.detectedAt(), e.alertedAt(), e.updatedAt(),
+                e.endedAt(), e.endReason(), e.priceChangePct(), e.peakPriceChangePct(),
+                e.volumeMultiple(), e.windowSeconds(), null, e.strength(), e.venues(),
+                e.market(), e.chartUrl(), e.listedAt(), e.dataInterrupted());
+    }
+
+    @Test
+    void aResumedEventIsInterruptedUntilItsPriceIsKnown() {
+        pump(8);
+        TrackedEvent stored = last();
+        book = newBook(2);
+        book.resume(List.of(stored));
+        prices.unknown(XYZ, ms(10), ms(100));
+
+        Event event = second(80).getFirst().event();
+        assertTrue(event.dataInterrupted());
+        assertEquals(Phase.BUILDING, event.phase());
+        assertEquals(stored.event().venues(), event.venues());
+        pass(80, 100);
+
+        Event back = second(101, 109).getFirst().event();
+        assertFalse(back.dataInterrupted());
+        assertEquals(stored.event().id(), back.id());
+        assertEquals(stored.event().startedAt(), back.startedAt());
+        assertEquals(Phase.PEAKING, back.phase());
+        assertEquals(9, back.priceChangePct(), 1e-9);
+    }
+
+    @Test
+    void aResumedEventWhosePairIsGoneIsClosed() {
+        pump(8);
+        TrackedEvent stored = last();
+        book = newBook(2);
+        book.resume(List.of(stored));
+        prices.unwatch(XYZ);
+        pass(100, 401);
+
+        assertEquals(EndReason.DATA_LOST, lastEvent().endReason());
+        assertEquals(stored.event().chartUrl(), lastEvent().chartUrl());
+    }
+
+    @Test
+    void anEventThatEndedBeforeTheRestartReopens() {
+        pump(8);
+        pass(10, 310);
+        TrackedEvent stored = last();
+        book = newBook(2);
+        book.resume(List.of(stored));
+
+        second(700, 105, move(XYZ, 700, -0.05, 9));
+        assertEquals(stored, last());
+        second(701, 115, move(XYZ, 701, 0.05, 9));
+
+        assertEquals(stored.event().id(), lastEvent().id());
+        assertNull(lastEvent().endedAt());
+        assertNotEquals(Phase.OVER, lastEvent().phase());
+    }
+}
