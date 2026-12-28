@@ -344,7 +344,7 @@ Structured logs, and metrics for trades per second, feed delay, late and lost tr
 **Launch is public straight away, with no private trial** (decided 2026-12-22). The page goes live with build step 3 and Telegram with step 5. These run first, as part of the build:
 
 1. Load test on the chosen machine size: 3,000 pairs at 5,000 trades a second for an hour, with a one-minute burst of 20,000, and no lost trades, no CPU throttling, and at most half the CPU burst balance used. These rates are assumptions; replace them with twice the measured peak once real traffic is known. Then fix the machine size, within the cost target in section 3.
-2. Backfill 30 days of one-minute candles and choose the first settings by replay, aiming for the targets in section 7.3. Bybit candles carry no buy/sell split, so buyer share stays empty for backfilled data.
+2. Choose the first settings by replaying Binance's public archive of one-second candles, aiming for the targets in section 7.3. Done on 2026-12-28 with 15 days: one to learn what is normal, ten to choose the settings and four to check them ([result](../docs/tuning/2026-12-step-3.md)). Production backfills only the past 24 hours. Bybit candles carry no buy/sell split, so buyer share stays empty for backfilled data.
 
 The first settings are informed guesses, especially for the 10 s and 30 s windows, so early alert volume may be off. Settings are tuned in public: review them after 3 days, after 14 days (replaying the 10-second history still kept), and whenever a week falls outside the target.
 

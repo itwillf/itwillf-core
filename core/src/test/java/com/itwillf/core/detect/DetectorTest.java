@@ -206,6 +206,22 @@ class DetectorTest {
     }
 
     @Test
+    void whatOthersDoDoesNotMakeAVolumeStronger() {
+        trading.add(WBTC, 50_000, VOLUME);
+        floor.open();
+        trading.move(BTC, -0.2, 10);
+        trading.volume(WBTC, 10, 10);
+
+        List<Detection> still = floor.run(400).stream().filter(d -> d.pair().equals(WBTC)).toList();
+
+        assertFalse(still.isEmpty());
+        assertTrue(still.stream().noneMatch(Detection::price), () -> "" + still);
+        // Its price is no reason, however far BTC went without it.
+        assertTrue(still.stream().allMatch(d -> d.priceScore() < 1), () -> "" + still);
+        assertEquals(List.of(), onThePage(still));
+    }
+
+    @Test
     void aTrackerOfACoinThatHardlyTradesFollowsItsGroup() {
         Instrument tripled = pair("S1X", "USDT");
         trading.add(tripled, 10, 10 * VOLUME);

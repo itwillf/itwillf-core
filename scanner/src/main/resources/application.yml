@@ -18,8 +18,9 @@ itwillf:
   binance:
     rest-url: https://api.binance.com
     stream-url: wss://stream.binance.com:443
-  # Every number of the detection, all to be tuned; core's DetectionSettings explains them. A missing
-  # or unknown key fails the start. One number can be replaced on the command line:
+  # Every number of the detection, chosen by replay (docs/tuning) and to be tuned further; core's
+  # DetectionSettings explains them. A missing or unknown key fails the start. One number can be
+  # replaced on the command line:
   # --itwillf.detection.windows.30.factor=0.8
   detection:
     windows: # by seconds
@@ -27,12 +28,12 @@ itwillf:
         min-move: 0.01
         min-move-leader: 0.004
         price-floor: 0.0015
-        factor: 0.8
+        factor: 0.7
       30:
         min-move: 0.015
         min-move-leader: 0.006
         price-floor: 0.0025
-        factor: 0.9
+        factor: 0.85
       60:
         min-move: 0.02
         min-move-leader: 0.008
@@ -42,16 +43,16 @@ itwillf:
         min-move: 0.03
         min-move-leader: 0.015
         price-floor: 0.007
-        factor: 1.0
+        factor: 1.2
     min-day-volume-usd: 250000
     min-window-volume-usd: 25000
     min-window-trades: 10
     min-volume-multiple: 5
     volume-floor: 0.6
-    volume-factor: 1.0
+    volume-factor: 0.65
     confirm-seconds: 2
-    page-bar: 6
-    alert-bar: 12
+    page-bar: 9
+    alert-bar: 22
     busy-periods:
       alerts: 3
       minutes: 60

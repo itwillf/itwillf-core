@@ -277,9 +277,9 @@ public final class Detector {
             return null;
         }
 
-        double priceScore = Math.max(0, direction * (change - expected)
-                / Math.max(window.priceFloor(),
-                        Math.max(normal.priceSpread(), expectedSpread(pair, i))));
+        double priceSpread = Math.max(window.priceFloor(),
+                Math.max(normal.priceSpread(), expectedSpread(pair, i)));
+        double priceScore = Math.max(0, direction * (change - expected) / priceSpread);
         double volumeScore = Double.isNaN(multiple)
                 ? 0 : volumeScore(pair, i, multiple, normal);
 
@@ -295,9 +295,11 @@ public final class Detector {
         if (!price && !volume) {
             return null;
         }
-        if (!price && direction * change >= minMove) {
-            // It may come from a stray trade, which must not make a volume detection stronger.
-            priceScore = 0;
+        if (!price) {
+            // A larger change may come from a stray trade, which must not make a volume detection
+            // stronger. Nor must what others did while this pair hardly moved.
+            priceScore = direction * change >= minMove
+                    ? 0 : Math.min(priceScore, direction * change / priceSpread);
         }
         double strength = window.factor() * (Math.max(priceScore, volumeScore)
                 + Math.min(priceScore, volumeScore) / 2);
