@@ -1,11 +1,13 @@
 package com.itwillf.scanner.detect;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.adapters.testing.FakeBinance;
 import com.itwillf.core.event.Direction;
+import com.itwillf.core.event.EndReason;
 import com.itwillf.core.event.Event;
 import com.itwillf.core.event.Phase;
 import com.itwillf.core.market.Bar;
@@ -18,6 +20,7 @@ import com.itwillf.store.EventJson;
 import com.itwillf.store.EventStore;
 import com.itwillf.store.testing.TestDatabase;
 import com.zaxxer.hikari.HikariDataSource;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -115,6 +118,45 @@ class DetectionTest {
             assertEquals(requests, binance.candleRequests(), "the first scanner stored them");
         }
         assertEquals(1, store.latest(50).size());
+    }
+
+    /** The move may long be over, and nobody knows what happened to it. */
+    @Test
+    void anEventFromBeforeALongOutageEndsAndANewMoveIsANewEvent() throws SQLException {
+        Event before;
+        try (var app = start()) {
+            pump(1.05);
+            before = awaitEvent(event -> true);
+        }
+        twoHoursPass();
+
+        try (var app = start()) {
+            pump(1.12);
+            Event after = awaitEvent(event -> event.phase() != Phase.OVER);
+            assertNotEquals(before.id(), after.id());
+            assertEquals("C5", after.coin());
+            // From the price it had when the scanner came back.
+            assertEquals(100 * (1.12 / 1.05 - 1), after.priceChangePct(), 0.1);
+        }
+        Event old = events().stream().filter(event -> event.id().equals(before.id())).findFirst().orElseThrow();
+        assertEquals(EndReason.DATA_LOST, old.endReason());
+        assertEquals(2, events().size());
+    }
+
+    /** What was published last is that much older. */
+    private void twoHoursPass() throws SQLException {
+        String older = "to_jsonb((body ->> '%s')::timestamptz - interval '2 hours')";
+        try (var connection = Database.connect(url); var statement = connection.createStatement()) {
+            statement.execute("set time zone 'UTC'");
+            statement.execute("update scanner_status set body = jsonb_set(body, '{heartbeatAt}', "
+                    + older.formatted("heartbeatAt") + ")");
+            for (String time : List.of("startedAt", "detectedAt", "updatedAt")) {
+                statement.execute("update event set body = jsonb_set(body, '{" + time + "}', "
+                        + older.formatted(time) + ")");
+            }
+            statement.execute("update event set started_at = started_at - interval '2 hours',"
+                    + " updated_at = updated_at - interval '2 hours'");
+        }
     }
 
     @Test

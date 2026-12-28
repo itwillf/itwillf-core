@@ -13,11 +13,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.core.JacksonException;
 
 /**
  * Which of two scanners publishes: the one that claimed the store last. The one that was replaced
@@ -28,6 +30,8 @@ public final class Takeover {
     private static final Logger log = LoggerFactory.getLogger(Takeover.class);
 
     private static final Duration SILENCE = Duration.ofMinutes(2);
+    /** After a longer pause nobody knows what became of the open events. The spec's, 7.4. */
+    private static final Duration MAX_PAUSE = Duration.ofMinutes(5);
     /** Events that ended within this time may still go on. */
     private static final Duration RESUMABLE = Duration.ofHours(1);
 
@@ -49,15 +53,26 @@ public final class Takeover {
     /**
      * Claims the store and returns the events to go on with. Claims first, so that nothing the
      * other scanner still changes is lost. To be called once; again only if it failed.
+     *
+     * <p>If nothing was published for more than 5 minutes, open events end. Those that are over are
+     * returned all the same: whether they may reopen depends on when they ended.
      */
     List<TrackedEvent> start() {
         Publisher claimed = store.claim();
-        List<TrackedEvent> events = store.resumable(exchange, clock.instant().minus(RESUMABLE));
+        // Another scanner's: this one sends none before the end of this method. Compared with the
+        // time now, so that all the time that this one took to get here counts.
+        Optional<Instant> heardAt = readableHeartbeat();
+        Instant now = clock.instant();
+        boolean goesOn = heardAt.isPresent() && Duration.between(heardAt.get(), now).compareTo(MAX_PAUSE) <= 0;
+        List<TrackedEvent> events = store.resumable(exchange, now.minus(RESUMABLE)).stream()
+                .filter(tracked -> goesOn || tracked.event().endReason() != null)
+                .toList();
         Set<UUID> known = new HashSet<>();
         events.forEach(tracked -> known.add(tracked.event().id()));
         endLost(claimed, known);
         publisher = claimed;
-        log.info("Publishing as number {}, going on with {} events", claimed.number(), events.size());
+        log.info("Publishing as number {}, going on with {} events; the last heartbeat was {}",
+                claimed.number(), events.size(), heardAt.map(at -> "at " + at).orElse("never"));
         return events;
     }
 
@@ -92,9 +107,7 @@ public final class Takeover {
      * @param known the events that this scanner still goes on with
      */
     void takeBackIfSilent(Set<UUID> known) {
-        Instant heardAt = store.statusJson()
-                .map(json -> EventJson.mapper().readValue(json, ScannerStatus.class).heartbeatAt())
-                .orElse(replacedAt);
+        Instant heardAt = lastHeartbeat().orElse(replacedAt);
         if (heardAt.isBefore(replacedAt)) {
             // An older one, so the new scanner has yet to send its first.
             heardAt = replacedAt;
@@ -108,6 +121,21 @@ public final class Takeover {
         publisher = claimed;
         log.warn("The newer scanner has been silent since {}; publishing again as number {}",
                 heardAt, claimed.number());
+    }
+
+    /** Empty also if this version cannot read it, which must not keep the scanner from starting. */
+    private Optional<Instant> readableHeartbeat() {
+        try {
+            return lastHeartbeat();
+        } catch (JacksonException e) {
+            log.warn("Cannot read the last heartbeat: {}", e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    private Optional<Instant> lastHeartbeat() {
+        return store.statusJson()
+                .map(json -> EventJson.mapper().readValue(json, ScannerStatus.class).heartbeatAt());
     }
 
     private void endLost(Publisher claimed, Set<UUID> known) {

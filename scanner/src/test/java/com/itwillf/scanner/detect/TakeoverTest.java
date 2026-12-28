@@ -2,18 +2,22 @@ package com.itwillf.scanner.detect;
 
 import static com.itwillf.scanner.detect.EventPublisherTest.event;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.itwillf.adapters.testing.FakeBinance;
 import com.itwillf.core.event.EndReason;
 import com.itwillf.core.event.Event;
 import com.itwillf.core.event.Level;
 import com.itwillf.core.event.Phase;
+import com.itwillf.core.event.TrackedEvent;
 import com.itwillf.core.status.ScannerStatus;
 import com.itwillf.store.Database;
 import com.itwillf.store.EventJson;
 import com.itwillf.store.EventStore;
+import com.itwillf.store.StoreException;
 import com.itwillf.store.testing.TestDatabase;
 import com.zaxxer.hikari.HikariDataSource;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -36,7 +40,8 @@ class TakeoverTest {
     private static final UUID A = new UUID(0, 1);
     private static final UUID B = new UUID(0, 2);
 
-    private final HikariDataSource pool = Database.open(TestDatabase.freshUrl(), 2);
+    private final String url = TestDatabase.freshUrl();
+    private final HikariDataSource pool = Database.open(url, 2);
     private final EventStore store = new EventStore(pool);
     private final SetClock clock = new SetClock();
     private final EventPublisher old = publisher();
@@ -121,22 +126,94 @@ class TakeoverTest {
 
     @Test
     void endsWhatItCannotGoOnWith() {
-        try (var before = publisher()) {
-            before.start(Optional::empty);
-            before.begin();
-            before.changed(event(A, "ABC", Level.MOVE, Phase.BUILDING, 0));
-            before.changed(event(B, "XYZ", Level.MOVE, Phase.BUILDING, 0));
-        }
+        leaveBehind(event(A, "ABC", Level.MOVE, Phase.BUILDING, 0),
+                event(B, "XYZ", Level.MOVE, Phase.BUILDING, 0));
         var publisher = store.claim();
         publisher.publish(List.of(stored(B))); // without a memory
 
         clock.now = START.plusSeconds(60);
         var resumed = young.begin();
 
-        assertEquals(List.of(A), resumed.stream().map(tracked -> tracked.event().id()).toList());
+        assertEquals(List.of(A), ids(resumed));
         assertEquals(Phase.BUILDING, stored(A).phase());
         assertEquals(EndReason.DATA_LOST, stored(B).endReason());
         assertEquals(clock.now, stored(B).endedAt());
+    }
+
+    @Test
+    void goesOnWithAnOpenEventAfterAPauseOfFiveMinutes() {
+        leaveBehind(event(A, "ABC", Level.MOVE, Phase.BUILDING, 0));
+
+        clock.now = START.plusSeconds(300);
+
+        assertEquals(List.of(A), ids(young.begin()));
+        assertEquals(Phase.BUILDING, stored(A).phase());
+    }
+
+    /** What is over may still reopen, and its alert counts for the busy periods. */
+    @Test
+    void endsOpenEventsAfterALongerPauseAndKeepsThoseThatAreOver() {
+        leaveBehind(event(A, "ABC", Level.MOVE, Phase.BUILDING, 0),
+                event(B, "XYZ", Level.ALERT, Phase.OVER, 0));
+
+        clock.now = START.plusMillis(300_001);
+
+        assertEquals(List.of(B), ids(young.begin()));
+        assertEquals(EndReason.DATA_LOST, stored(A).endReason());
+        assertEquals(clock.now, stored(A).endedAt());
+        assertEquals(EndReason.QUIET, stored(B).endReason());
+    }
+
+    @Test
+    void endsOpenEventsIfNobodyEverSentAHeartbeat() {
+        store.claim().publishTracked(List.of(event(A, "ABC", Level.MOVE, Phase.BUILDING, 0)));
+
+        assertEquals(List.of(), ids(young.begin()));
+        assertEquals(EndReason.DATA_LOST, stored(A).endReason());
+    }
+
+    /** The database is down when the new scanner begins, and it tries until it is back. */
+    @Test
+    void itsOwnWaitingCountsAsPartOfThePause() throws InterruptedException {
+        leaveBehind(event(A, "ABC", Level.MOVE, Phase.BUILDING, 0));
+        young.start(() -> Optional.of(status(2)));
+        clock.now = START.plusSeconds(60);
+        TestDatabase.cutOff(url);
+        assertThrows(StoreException.class, young::begin);
+
+        clock.now = START.plusSeconds(301);
+        TestDatabase.restore(url);
+        Thread.sleep(200); // several heartbeats, if it sent any
+
+        assertEquals(1, pairs());
+        assertEquals(List.of(), ids(young.begin()));
+        assertEquals(EndReason.DATA_LOST, stored(A).endReason());
+        awaitPairs(2);
+    }
+
+    @Test
+    void aHeartbeatThatCannotBeReadCountsAsNone() throws SQLException {
+        leaveBehind(event(A, "ABC", Level.MOVE, Phase.BUILDING, 0));
+        try (var connection = Database.connect(url); var statement = connection.createStatement()) {
+            statement.execute("update scanner_status set body = '{\"heartbeatAt\": \"noon\"}'");
+        }
+
+        assertEquals(List.of(), ids(young.begin()));
+        assertEquals(EndReason.DATA_LOST, stored(A).endReason());
+    }
+
+    /** A scanner publishes these and a heartbeat, all at the clock's time, and stops. */
+    private void leaveBehind(TrackedEvent... events) {
+        try (var before = publisher()) {
+            before.start(() -> Optional.of(status(1)));
+            before.begin();
+            List.of(events).forEach(before::changed);
+            awaitPairs(1);
+        }
+    }
+
+    private static List<UUID> ids(List<TrackedEvent> events) {
+        return events.stream().map(tracked -> tracked.event().id()).toList();
     }
 
     private ScannerStatus status(int pairs) {
