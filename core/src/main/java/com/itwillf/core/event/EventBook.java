@@ -44,7 +44,7 @@ public final class EventBook {
     /** Open events, and those that ended within the past hour, whose alerts count for the bar. */
     public void resume(List<TrackedEvent> recent) {
         recent.stream()
-                .sorted(Comparator.comparing((TrackedEvent stored) -> stored.event().startedAt()))
+                .sorted(Comparator.comparing((TrackedEvent stored) -> stored.event().detectedAt()))
                 .forEach(this::resume);
     }
 
@@ -100,25 +100,23 @@ public final class EventBook {
             open.detected(detection.atMs());
         }
 
-        CoinEvent against = open != null && open.direction() != Direction.NONE
-                ? (open.isAgainst(direction) ? open : null)
-                : latest(coin, event -> event.isAgainst(direction));
-        if (against != null) {
-            if (!against.isOpen()) {
-                against.replaceUnknownLead(detection.pair(), nowMs, prices);
+        // Its newest move, which may be over, decides what counts as the other way.
+        CoinEvent move = open != null && open.direction() != Direction.NONE ? open
+                : latest(coin, event -> event.direction() != Direction.NONE);
+        if (move != null && move.isAgainst(direction)) {
+            if (!move.isOpen()) {
+                move.replaceUnknownLead(detection.pair(), nowMs, prices);
             }
-            if (!opens || !against.isPastStartBy(minMove(detection))) {
+            if (!opens || !move.isPastStartBy(minMove(detection))) {
                 return;
             }
-            if (against == open) {
-                against.end(EndReason.OPPOSITE_MOVE, nowMs);
-                open = null;
-            } else {
-                events.remove(against);
-            }
-            if (open == null) {
-                add(new CoinEvent(ids.get(), detection, against.pastStartMs(),
-                        against.startPrices(detection.pair(), prices), nowMs, prices),
+            if (open == null || open == move) {
+                forgetMoves(coin);
+                if (open != null) {
+                    open.end(EndReason.OPPOSITE_MOVE, nowMs);
+                }
+                add(new CoinEvent(ids.get(), detection, move.pastStartMs(),
+                        move.startPrices(detection.pair(), prices), nowMs, prices),
                         detection, prices);
                 return;
             }
@@ -126,6 +124,9 @@ public final class EventBook {
 
         if (open != null) {
             open.add(detection, nowMs, prices);
+            if (move != open && move != null && move.isAgainst(open.direction())) {
+                forgetMoves(coin);
+            }
             promote(open, detection, prices);
         } else if (opens) {
             CoinEvent again = latest(coin, event -> isMoreOf(event, detection, direction));
@@ -137,6 +138,12 @@ public final class EventBook {
                         startPrices(detection, prices), nowMs, prices), detection, prices);
             }
         }
+    }
+
+    /** Those that are over, once the price moved the other way. */
+    private void forgetMoves(String coin) {
+        events.removeIf(event -> !event.isOpen() && event.coin().equals(coin)
+                && event.direction() != Direction.NONE);
     }
 
     private CoinEvent latest(String coin, Predicate<CoinEvent> condition) {

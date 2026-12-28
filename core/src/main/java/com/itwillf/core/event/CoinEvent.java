@@ -22,7 +22,6 @@ final class CoinEvent {
     /** Numbers are not reported more often than this. */
     private static final long NUMBERS_MS = 2_000;
     private static final int MAX_VENUES = 5;
-    private static final long NOT_YET = Long.MIN_VALUE;
 
     private final UUID id;
     private final String coin;
@@ -51,6 +50,8 @@ final class CoinEvent {
     /** When the lead's price last became known. */
     private long knownMs;
     private boolean interrupted;
+    /** Until the first second after a restart. */
+    private boolean resumed;
 
     private Event reported;
     /** Whether a number may differ from what was reported. */
@@ -100,7 +101,8 @@ final class CoinEvent {
         endReason = event.endReason();
         lastDetectionMs = memory.lastDetectionMs();
         interrupted = memory.interruptedSinceMs() != EventMemory.NOT_INTERRUPTED;
-        knownMs = interrupted ? memory.interruptedSinceMs() : NOT_YET;
+        knownMs = memory.interruptedSinceMs();
+        resumed = true;
         reported = event;
     }
 
@@ -113,10 +115,15 @@ final class CoinEvent {
 
     /** Reads what became known of the lead's price. */
     void follow(long nowMs, Prices prices) {
-        if (knownMs == NOT_YET) {
-            // Whether there is data is not known before this second.
-            knownMs = nowMs;
-            interrupted = true;
+        if (resumed) {
+            resumed = false;
+            // There may have been detections that did not change what the page shows.
+            detected(nowMs);
+            if (!interrupted) {
+                // Whether there is data is not known before this second.
+                knownMs = nowMs;
+                interrupted = true;
+            }
         }
         if (isOpen() && nowMs - knownMs >= LOST_MS) {
             end(EndReason.DATA_LOST, nowMs);
@@ -160,13 +167,13 @@ final class CoinEvent {
         boolean turns = direction() == Direction.NONE && detection.price() && !interrupted
                 && lead.isTowards(directionOf(detection));
         if (turns) {
-            lead.turn(directionOf(detection), prices);
+            lead.turn(directionOf(detection));
         }
         boolean strongest = detection.strength() > strength;
         if (strongest) {
             strength = detection.strength();
             multiple = finite(detection.multiple());
-            lead.window(detection.windowSeconds(), prices);
+            lead.window(detection.windowSeconds(), interrupted, prices);
         }
         if (turns || strongest) {
             headline = Wording.headline(direction(), lead.buySharePct(), coin);
@@ -353,6 +360,7 @@ final class CoinEvent {
         return new EventMemory(lead.symbol(), startPrices, lead.peakPrice(), lead.peakVolume(),
                 lead.extremeMs(), lastDetectionMs,
                 isInterrupted() ? knownMs : EventMemory.NOT_INTERRUPTED, market.atStart(),
-                lead.buyVolume(), lead.totalVolume());
+                lead.buyVolume(), lead.totalVolume(), lead.phase(), lead.pastStartMs(),
+                lead.highest(), lead.lowest());
     }
 }

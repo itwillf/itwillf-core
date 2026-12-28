@@ -86,6 +86,12 @@ class EventBookTest {
                 0.6, dollars, -1);
     }
 
+    private static Detection from(double startPrice, Detection d) {
+        return new Detection(d.pair(), d.coin(), d.windowSeconds(), d.startMs(), d.atMs(),
+                startPrice, d.change(), d.price(), d.volume(), d.priceScore(), d.volumeScore(),
+                d.strength(), d.multiple(), d.buyShare(), d.dollarPair(), d.listedAtMs());
+    }
+
     // Seconds
 
     private List<TrackedEvent> second(int second, Detection... detections) {
@@ -126,6 +132,14 @@ class EventBookTest {
     private Event busyEvent() {
         prices.trades(XYZ, ms(0), 10_000);
         return second(10, busy(XYZ, 10, 8)).getFirst().event();
+    }
+
+    /** A new book goes on with what was reported so far. */
+    private void restart() {
+        Map<UUID, TrackedEvent> stored = new LinkedHashMap<>();
+        reports.forEach(report -> stored.put(report.event().id(), report));
+        book = newBook(stored.size() + 1);
+        book.resume(List.copyOf(stored.values()));
     }
 
     private TrackedEvent last() {
@@ -376,7 +390,8 @@ class EventBookTest {
                 at(alerted + 300), EndReason.QUIET, 1, 1, null, 10, null, 12,
                 List.of(new Venue("binance", "OLDUSDT", 1, null, "u")), null, "u", null, false);
         return new TrackedEvent(event, new EventMemory("OLDUSDT", Map.of("OLDUSDT", 1.0), 1, 0,
-                ms(alerted), ms(alerted), EventMemory.NOT_INTERRUPTED, Map.of(), 0, 0));
+                ms(alerted), ms(alerted), EventMemory.NOT_INTERRUPTED, Map.of(), 0, 0,
+                Phase.PEAKING, EventMemory.NOT_PAST_START, null, null));
     }
 
     // Rule 5
@@ -477,6 +492,38 @@ class EventBookTest {
         second(25, 97, move(XYZ, 25, 0.02, 7));
 
         assertEquals(Direction.NONE, lastEvent().direction());
+    }
+
+    @Test
+    void aVolumeEventThatTurnsKnowsHowFarThePriceWent() {
+        for (int side : new int[] {1, -1}) {
+            for (boolean restarted : new boolean[] {false, true}) {
+                book = newBook(1);
+                reports.clear();
+                second(9, 100);
+                second(10, busy(XYZ, 10, 8));
+                second(20, 100 + side * 20);
+                second(30, 100 + side * 14);
+                for (int s = 31; s < 500; s++) {
+                    second(s, 100 + side * 16, busy(XYZ, s, 1));
+                    if (s == 100 && restarted) {
+                        // Reported, so that the memory is from now.
+                        second(s, busy(XYZ, s, 9));
+                        prices.trades(XYZ, ms(s), 100);
+                        pass(s, s + 10);
+                        restart();
+                        s += 10;
+                    }
+                }
+
+                second(500, move(XYZ, 500, side * 0.02, 8));
+
+                assertEquals(1, events().size());
+                assertEquals(side * 16, lastEvent().priceChangePct(), 1e-9);
+                assertEquals(side * 20, lastEvent().peakPriceChangePct(), 1e-9);
+                assertEquals(Phase.FADING, lastEvent().phase());
+            }
+        }
     }
 
     // Rule 6
@@ -663,6 +710,71 @@ class EventBookTest {
     }
 
     @Test
+    void theNewestMoveDecidesWhichOneGoesOn() {
+        for (double price : new double[] {107, 98}) {
+            for (boolean restarted : new boolean[] {false, true}) {
+                book = newBook(1);
+                reports.clear();
+                pump(8);
+                pass(10, 310);
+                second(320, from(110, busy(XYZ, 320, 8)));
+                second(330, 115, move(XYZ, 330, 0.04, 8));
+                assertEquals(Direction.UP, lastEvent().direction());
+                pass(330, 630);
+                second(790, 108, move(XYZ, 790, -0.05, 8));
+                assertEquals(3, events().size());
+                assertEquals(-100 * 2 / 110.0, lastEvent().priceChangePct(), 1e-9);
+                pass(790, 1_100);
+                assertEquals(EndReason.QUIET, lastEvent().endReason());
+                if (restarted) {
+                    restart();
+                }
+
+                second(1_200, price, move(XYZ, 1_200, -0.02, 8));
+
+                assertEquals(3, events().size());
+                assertEquals(new UUID(0, 3), lastEvent().id());
+                assertNull(lastEvent().endedAt());
+            }
+        }
+    }
+
+    @Test
+    void aMoveAfterLostDataReplacesTheOneBeforeIt() {
+        pump(8);
+        prices.unknown(XYZ, ms(20), ms(400));
+        pass(10, 400);
+        assertEquals(EndReason.DATA_LOST, lastEvent().endReason());
+        second(410, 113, from(110, move(XYZ, 410, 0.03, 8)));
+        second(420, 108, from(113, move(XYZ, 420, -0.04, 8)));
+        assertEquals(3, events().size());
+        assertEquals(Direction.DOWN, lastEvent().direction());
+        pass(420, 720);
+        assertEquals(EndReason.QUIET, lastEvent().endReason());
+
+        second(800, 107, move(XYZ, 800, -0.02, 8));
+
+        assertEquals(3, events().size());
+        assertNull(lastEvent().endedAt());
+    }
+
+    @Test
+    void aMoveThatDoesNotTurnAVolumeEventLeavesTheOneBeforeIt() {
+        pump(8);
+        pass(10, 310);
+        second(400, 96);
+        second(410, from(96, busy(XYZ, 410, 8)));
+        second(420, 98, move(XYZ, 420, -0.02, 8));
+        assertEquals(Direction.NONE, lastEvent().direction());
+        pass(420, 720);
+
+        second(800, 99.5, move(XYZ, 800, -0.02, 8));
+
+        assertEquals(2, events().size());
+        assertEquals(EndReason.QUIET, lastEvent().endReason());
+    }
+
+    @Test
     void collapseOnHighVolumeIsFading() {
         pump(8);
         for (int s = 11; s <= 40; s++) {
@@ -777,6 +889,29 @@ class EventBookTest {
 
         assertEquals(List.of(EndReason.DATA_LOST, EndReason.QUIET),
                 events().stream().map(Event::endReason).toList());
+    }
+
+    @Test
+    void anInterruptedVolumeEventStaysFrozenWhenItsWindowChanges() {
+        busyEvent();
+        prices.trades(XYZ, ms(10), 1_000);
+        pass(10, 30);
+        assertEquals(Phase.FADING, lastEvent().phase());
+        prices.unknown(XYZ, ms(30), ms(100));
+        prices.liquid.remove("XYZ");
+        pass(30, 50);
+
+        second(51, detection(XYZ_BTC, 51, 30, 0, false, true, 9));
+
+        assertEquals(30, lastEvent().windowSeconds());
+        assertTrue(lastEvent().dataInterrupted());
+        assertEquals(Phase.FADING, lastEvent().phase());
+        pass(51, 129);
+        assertFalse(lastEvent().dataInterrupted());
+        assertEquals(Phase.FADING, lastEvent().phase());
+        second(130);
+        assertEquals(Phase.BUILDING, lastEvent().phase());
+        assertEquals(30_000, last().memory().peakVolume(), 1e-9);
     }
 
     // Rule 10
@@ -903,34 +1038,104 @@ class EventBookTest {
         return s < 200 ? 110 : s < 590 ? 104 : s < 900 ? 112 : Math.max(94, 112 - (s - 900) / 6.0);
     }
 
+    /** The same reports as without a restart, but quiet time counts from the restart. */
     @Test
     void resumedEventGoesOn() {
-        List<TrackedEvent> whole = new ArrayList<>();
-        for (int s = 1; s <= 1_400; s++) {
-            whole.addAll(second(s, story(s, EventBookTest::storyPrice)));
-        }
+        List<TrackedEvent> whole = tellStory(0);
         assertEquals(List.of(EndReason.OPPOSITE_MOVE, EndReason.QUIET),
                 events().stream().map(Event::endReason).toList());
+        List<Integer> quiet = whole.stream().map(TrackedEvent::event)
+                .filter(event -> event.endReason() == EndReason.QUIET)
+                .map(event -> secondOf(event)).toList();
+        assertEquals(List.of(340, 1_305), quiet);
 
-        // After the last report before a restart, only what the page does not show may differ.
-        for (int stop : new int[] {10, 41, 100, 201, 341, 500, 600, 950, 1_000, 1_006, 1_306}) {
-            book = newBook(1);
-            Map<UUID, TrackedEvent> stored = new LinkedHashMap<>();
-            List<TrackedEvent> parts = new ArrayList<>();
-            for (int s = 1; s <= 1_400; s++) {
-                List<TrackedEvent> changed = second(s, story(s, EventBookTest::storyPrice));
-                parts.addAll(changed);
-                changed.forEach(event -> stored.put(event.event().id(), event));
-                if (s == stop) {
-                    book = newBook(stored.size() + 1);
-                    book.resume(List.copyOf(stored.values()));
-                }
-            }
-            assertEquals(whole.size(), parts.size(), "stopped at " + stop);
-            for (int i = 0; i < whole.size(); i++) {
-                assertSameEvent(whole.get(i).event(), parts.get(i).event(), "stopped at " + stop);
+        Map<Integer, Integer> laterQuiet = Map.of(41, 342, 100, 401, 201, 502, 1_000, 1_305,
+                1_005, 1_306, 1_006, 1_307);
+        for (int stop : new int[] {10, 41, 100, 201, 341, 500, 600, 950, 1_000, 1_005, 1_006,
+                1_306}) {
+            String message = "stopped at " + stop;
+            List<TrackedEvent> parts = tellStory(stop);
+            int end = stop < 340 ? 340 : 1_305;
+            int later = laterQuiet.getOrDefault(stop, end);
+
+            Event over = parts.stream().map(TrackedEvent::event)
+                    .filter(event -> secondOf(event) == later).findFirst().orElseThrow();
+            assertEquals(EndReason.QUIET, over.endReason(), message);
+            List<Event> expected = without(whole, end, end);
+            List<Event> actual = without(parts, end, later);
+            assertEquals(expected.size(), actual.size(), message);
+            for (int i = 0; i < expected.size(); i++) {
+                assertSameEvent(expected.get(i), actual.get(i), message);
             }
         }
+    }
+
+    /** With a restart after this second, if it is not 0. */
+    private List<TrackedEvent> tellStory(int stop) {
+        book = newBook(1);
+        reports.clear();
+        for (int s = 1; s <= 1_400; s++) {
+            second(s, story(s, EventBookTest::storyPrice));
+            if (s == stop) {
+                restart();
+            }
+        }
+        return List.copyOf(reports);
+    }
+
+    private static int secondOf(Event event) {
+        return (int) ((event.updatedAt().toEpochMilli() - T0) / 1_000);
+    }
+
+    /** Without the reports of these seconds. */
+    private static List<Event> without(List<TrackedEvent> all, int from, int to) {
+        return all.stream().map(TrackedEvent::event)
+                .filter(event -> secondOf(event) < from || secondOf(event) > to).toList();
+    }
+
+    @Test
+    void quietTimeCountsFromTheRestart() {
+        pump(8);
+        keepAlive(10, 250);
+        restart();
+        pass(260, 560);
+        assertNull(lastEvent().endedAt());
+
+        second(561);
+        assertEquals(EndReason.QUIET, lastEvent().endReason());
+    }
+
+    @Test
+    void aFadedEventIsNoAlertAfterARestart() {
+        pump(8);
+        second(11, 105);
+        pass(11, 310);
+        assertEquals(EndReason.QUIET, lastEvent().endReason());
+        second(320, 109);
+        // A new scanner knows nothing of the seconds before it started.
+        prices.unknown(XYZ, ms(300), ms(390));
+        restart();
+
+        second(400, move(XYZ, 400, 0.04, 13));
+
+        assertNull(lastEvent().endedAt());
+        assertEquals(Phase.FADING, lastEvent().phase());
+        assertEquals(Level.MOVE, lastEvent().level());
+    }
+
+    @Test
+    void whenThePriceCrossedTheStartSurvivesARestart() {
+        pump(8);
+        second(20, 99.8);
+        second(22, 99.5);
+        second(24, 99.2);
+        assertEquals(at(24), lastEvent().updatedAt());
+        restart();
+
+        second(30, 98, move(XYZ, 30, -0.02, 8));
+
+        assertEquals(2, events().size());
+        assertEquals(at(20), lastEvent().startedAt());
     }
 
     /** Sums of volumes may differ by the last digit. */
