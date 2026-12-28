@@ -11,3 +11,10 @@ management:
     web:
       exposure:
         include: health
+
+# Without DATABASE_URL the scanner runs, but collects nothing.
+itwillf:
+  database-url: ${DATABASE_URL:}
+  binance:
+    rest-url: https://api.binance.com
+    stream-url: wss://stream.binance.com:443

@@ -1,0 +1,13 @@
+{"timezone":"UTC","serverTime":1672515782140,
+ "rateLimits":[{"rateLimitType":"REQUEST_WEIGHT","interval":"MINUTE","intervalNum":1,"limit":6000}],
+ "exchangeFilters":[],
+ "symbols":[
+  {"symbol":"ETHBTC","status":"TRADING","baseAsset":"ETH","baseAssetPrecision":8,"quoteAsset":"BTC",
+   "orderTypes":["LIMIT","MARKET"],"isSpotTradingAllowed":true,
+   "filters":[{"filterType":"PRICE_FILTER","minPrice":"0.00001000","symbol":"NOTTHIS"}],
+   "permissions":[],"permissionSets":[]},
+  {"symbol":"币安人生USDT","status":"TRADING","baseAsset":"币安人生","quoteAsset":"USDT","isSpotTradingAllowed":true},
+  {"symbol":"USDCUSDT","status":"TRADING","baseAsset":"USDC","quoteAsset":"USDT","isSpotTradingAllowed":true},
+  {"symbol":"BTCUPUSDT","status":"TRADING","baseAsset":"BTCUP","quoteAsset":"USDT","isSpotTradingAllowed":true,
+   "permissionSets":[["LEVERAGED"]]}
+ ]}

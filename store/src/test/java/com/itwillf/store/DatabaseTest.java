@@ -51,6 +51,7 @@ class DatabaseTest {
             "postgresql://u:secret%zz@h/db",
             "postgresql://u:secret@bad_host:x/db",
             "u:secret@h/db",
+            "postgresql://u:secret@h:65536/db",
     })
     void errorDoesNotShowThePassword(String url) {
         var error = assertThrows(IllegalArgumentException.class, () -> Database.parse(url));

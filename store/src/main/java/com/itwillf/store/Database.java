@@ -38,12 +38,18 @@ public final class Database {
      * and asking it for a connection then fails after a few seconds.
      */
     public static HikariDataSource open(String url, int poolSize) {
+        return open(url, poolSize, Map.of());
+    }
+
+    /** {@link #open(String, int)} with other values for some of the {@link #LIMITS}. */
+    static HikariDataSource open(String url, int poolSize, Map<String, String> limits) {
         Settings settings = parse(url);
         var config = new HikariConfig();
         config.setJdbcUrl(settings.jdbcUrl());
         config.setUsername(settings.user());
         config.setPassword(settings.password());
         LIMITS.forEach(config::addDataSourceProperty);
+        limits.forEach(config::addDataSourceProperty);
         config.setMaximumPoolSize(poolSize);
         config.setInitializationFailTimeout(-1);
         config.setConnectionTimeout(Duration.ofSeconds(3).toMillis());
@@ -86,7 +92,7 @@ public final class Database {
             throw badUrl();
         }
         boolean postgres = "postgresql".equals(uri.getScheme()) || "postgres".equals(uri.getScheme());
-        if (!postgres || uri.getHost() == null) {
+        if (!postgres || uri.getHost() == null || uri.getPort() > 65_535) {
             throw badUrl();
         }
 
