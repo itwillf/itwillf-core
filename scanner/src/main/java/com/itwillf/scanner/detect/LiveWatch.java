@@ -76,8 +76,9 @@ public final class LiveWatch implements BarSink, WarmUp.Target {
         try {
             watch.resume(resumed);
         } finally {
-            ready(pairs);
+            // First, because the heartbeat should tell of a detection that fails.
             started = true;
+            ready(pairs);
         }
     }
 

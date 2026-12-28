@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,6 +45,8 @@ public final class EventPublisher implements AutoCloseable {
     private Supplier<Optional<ScannerStatus>> heartbeat;
     private long nextBeatAt = System.nanoTime();
     private boolean failing;
+    /** The events whose newest state was dropped, so that each is logged once. */
+    private final Set<UUID> unwritable = new HashSet<>();
 
     // Guarded by lock.
     private final Object lock = new Object();
@@ -125,24 +128,29 @@ public final class EventPublisher implements AutoCloseable {
     private void run() {
         try {
             while (awaitWork()) {
-                long pauseMs = INTERVAL_MS;
-                try {
-                    if (publish() | beat()) {
-                        succeeded();
-                    }
-                } catch (StoreException e) {
-                    failed(e);
-                    pauseMs = RETRY_MS;
-                } catch (RuntimeException | Error e) {
-                    log.error("Could not publish", e);
-                    nextBeatAt = System.nanoTime() + beatMs * 1_000_000;
-                    pauseMs = RETRY_MS;
-                }
-                Thread.sleep(pauseMs);
+                // Each on its own: what is wrong with one must not hold up the other.
+                boolean published = attempt(this::publish);
+                boolean beaten = attempt(this::beatIfDue);
+                Thread.sleep(published && beaten ? INTERVAL_MS : RETRY_MS);
             }
         } catch (InterruptedException e) {
             // Closed, and out of time.
         }
+    }
+
+    /** Returns whether it did not fail. The work returns whether it wrote anything. */
+    private boolean attempt(BooleanSupplier work) {
+        try {
+            if (work.getAsBoolean()) {
+                succeeded();
+            }
+            return true;
+        } catch (StoreException e) {
+            failed(e);
+        } catch (RuntimeException | Error e) {
+            log.error("Could not publish", e);
+        }
+        return false;
     }
 
     /** Returns false once it is closed and nothing is left to publish. */
@@ -171,20 +179,46 @@ public final class EventPublisher implements AutoCloseable {
         if (batch.isEmpty()) {
             return false;
         }
-        boolean written;
         try {
-            written = takeover.write(publisher -> publisher.publishTracked(batch));
-        } catch (StoreException e) {
-            throw e;
+            return publish(batch);
         } catch (RuntimeException e) {
-            // It cannot be written, now or later. The next change may be fine.
-            published(batch);
-            throw e;
+            if (isOutage(e)) {
+                throw e;
+            }
         }
+        // One of them cannot be written, now or later. The others can.
+        boolean written = false;
+        for (TrackedEvent tracked : batch) {
+            UUID id = tracked.event().id();
+            try {
+                if (!publish(List.of(tracked))) {
+                    return false;
+                }
+                written = true;
+                unwritable.remove(id);
+            } catch (RuntimeException e) {
+                if (isOutage(e)) {
+                    throw e;
+                }
+                published(List.of(tracked));
+                if (unwritable.add(id)) {
+                    log.warn("Cannot store event {}, going on without it: {}", id, Failures.describe(e));
+                }
+            }
+        }
+        return written;
+    }
+
+    private boolean publish(List<TrackedEvent> batch) {
+        boolean written = takeover.write(publisher -> publisher.publishTracked(batch));
         if (written) {
             published(batch);
         }
         return written;
+    }
+
+    private static boolean isOutage(RuntimeException failure) {
+        return failure instanceof StoreException store && Failures.isOutage(store);
     }
 
     private void published(List<TrackedEvent> batch) {
@@ -197,11 +231,23 @@ public final class EventPublisher implements AutoCloseable {
         }
     }
 
-    /** If it is time: a heartbeat, or a look at the scanner that took over. Whether it was written. */
-    private boolean beat() {
+    /** A failure that is no outage waits for the next time, because it may well come again. */
+    private boolean beatIfDue() {
         if (System.nanoTime() - nextBeatAt < 0) {
             return false;
         }
+        try {
+            return beat();
+        } catch (RuntimeException | Error e) {
+            if (!(e instanceof RuntimeException failure && isOutage(failure))) {
+                nextBeatAt = System.nanoTime() + beatMs * 1_000_000;
+            }
+            throw e;
+        }
+    }
+
+    /** A heartbeat, or a look at the scanner that took over. Returns whether it was written. */
+    private boolean beat() {
         long nextMs = beatMs;
         boolean written = false;
         if (takeover.isReplaced()) {

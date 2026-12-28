@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
@@ -36,6 +37,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -81,10 +85,14 @@ class WarmUpTest {
     }
 
     private WarmUp warmUp(Duration connectionPatience) {
+        return warmUp(connectionPatience, Clock.fixed(Instant.ofEpochMilli(NOW), ZoneOffset.UTC));
+    }
+
+    private WarmUp warmUp(Duration connectionPatience, Clock clock) {
         return new WarmUp("binance", store, target, () -> {
             target.calls.add("takeover");
             return resumable;
-        }, Clock.fixed(Instant.ofEpochMilli(NOW), ZoneOffset.UTC), new WarmUp.Timing(
+        }, clock, new WarmUp.Timing(
                 Duration.ofMillis(50), Duration.ofMillis(200), connectionPatience, Duration.ofMillis(10)));
     }
 
@@ -184,13 +192,15 @@ class WarmUpTest {
 
     @Test
     void onePairThatAlwaysFailsHoldsUpNoOther(CapturedOutput output) {
-        exchange.since(BTC, 0);
-        exchange.since(ETH, 0);
+        Instrument[] pairs = Stream.concat(Stream.of(BTC), Stream.of(pairs(9))).toArray(Instrument[]::new);
         exchange.failing.add(BTC);
+        for (Instrument pair : pairs) {
+            exchange.since(pair, 0);
+        }
         start();
-        deliver(0, BTC, ETH);
+        deliver(0, pairs);
 
-        awaitReady(ETH);
+        awaitReady(pairs(9));
         assertFalse(target.ready.containsKey(BTC));
         assertTrue(exchange.requests.get(BTC) >= 3);
 
@@ -201,11 +211,124 @@ class WarmUpTest {
     }
 
     @Test
+    void anOutageOfTheExchangeDelaysTheBeginning() throws InterruptedException {
+        Instrument[] pairs = pairs(40);
+        for (Instrument pair : pairs) {
+            exchange.since(pair, 0);
+            exchange.failing.add(pair);
+        }
+        start();
+        deliver(0, pairs);
+        FakeBinance.await("failures", () -> exchange.requests.size() == 40
+                && exchange.requests.values().stream().allMatch(count -> count >= 5));
+        for (int i = 0; i < 35; i++) {
+            exchange.failing.remove(pairs[i]);
+            Thread.sleep(20);
+        }
+        Thread.sleep(500);
+        assertEquals(List.of(), target.calls, "35 of 40 are not 90%");
+        assertEquals(0, warmUp.ready());
+
+        exchange.failing.remove(pairs[35]);
+        FakeBinance.await("the beginning", () -> warmUp.ready() == 36);
+        assertEquals(List.of("takeover", "start"), target.calls);
+        exchange.failing.clear();
+        awaitReady(pairs);
+        int stores = target.hours.get(FROM).size();
+        assertTrue(stores <= 12, stores + " times"); // One for each 200 ms at most.
+    }
+
+    /** What the takeover returns is of no use to a detection without pairs. */
+    @Test
+    void doesNotBeginWithoutPairs() throws InterruptedException {
+        start();
+        deliver(0);
+        Thread.sleep(300);
+        assertEquals(List.of(), target.calls);
+    }
+
+    @Test
+    void goesOnAfterAFailureWhileItReads(CapturedOutput output) {
+        store.put(hour(FROM, Set.of(BTC), 0));
+        AtomicInteger calls = new AtomicInteger();
+        Clock clock = new Clock() {
+            @Override
+            public Instant instant() {
+                if (calls.incrementAndGet() == 3) {
+                    throw new IllegalStateException("made up by the test");
+                }
+                return Instant.ofEpochMilli(NOW);
+            }
+
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        warmUp = warmUp(Duration.ofSeconds(30), clock);
+        exchange.since(BTC, 0);
+        start();
+        deliver(0, BTC);
+
+        awaitReady(BTC);
+        assertTrue(output.getAll().contains("made up by the test"));
+        assertEquals(BAR, target.minute(BTC, FROM));
+    }
+
+    @Test
+    void beginsWithThePairsOfTheMomentAfterAnOutage(CapturedOutput output) {
+        exchange.since(BTC, 0);
+        exchange.since(ETH, 0);
+        exchange.failing.addAll(Set.of(BTC, ETH));
+        start();
+        deliver(0, BTC, ETH);
+        FakeBinance.await("requests", () -> exchange.requests.size() == 2);
+        TestDatabase.cutOff(url);
+        exchange.failing.clear();
+        FakeBinance.await("outage", () -> output.getAll().contains("Cannot store past candles"));
+        deliver(0, BTC);
+        TestDatabase.restore(url);
+
+        awaitReady(BTC);
+        assertEquals(Set.of(BTC), target.ready.keySet());
+        assertEquals(1, warmUp.ready());
+    }
+
+    @Test
+    void theFirstHeartbeatKnowsHowManyPairsThereAre() {
+        exchange.since(BTC, 0);
+        target.onStart = () -> target.countAtStart = warmUp.ready();
+        start();
+        deliver(0, BTC);
+
+        awaitReady(BTC);
+        assertEquals(1, target.countAtStart);
+    }
+
+    @Test
+    void triesAgainIfTheDetectionCannotBegin() {
+        exchange.since(BTC, 0);
+        target.onStart = () -> {
+            throw new IllegalStateException("made up by the test");
+        };
+        start();
+        deliver(0, BTC);
+
+        awaitReady(BTC);
+        assertEquals(List.of("takeover", "start", "ready"), target.calls);
+    }
+
+    @Test
     void waitsForEveryConnection() throws InterruptedException {
         exchange.since(BTC, 0);
         exchange.since(ETH, 0);
         start();
-        coverage.closed(second(1, ETH));
+        coverage.closed(second(1, ETH)); // Of a part of its pairs.
         coverage.connected(new ConnectionState("binance", 1, true));
         coverage.closed(second(1, ETH));
         Thread.sleep(300);
@@ -319,6 +442,10 @@ class WarmUpTest {
         return new Instrument("binance", base + "USDT", base, "USDT");
     }
 
+    private static Instrument[] pairs(int count) {
+        return IntStream.range(0, count).mapToObj(i -> pair("P" + i)).toArray(Instrument[]::new);
+    }
+
     /** With this many unknown minutes at its start. */
     private static BarChunk hour(long startMs, Set<Instrument> pairs, int unknown) {
         Map<Instrument, Bar[]> bars = new HashMap<>();
@@ -405,6 +532,8 @@ class WarmUpTest {
         final List<String> calls = new CopyOnWriteArrayList<>();
         final Map<Long, List<BarChunk>> hours = new ConcurrentHashMap<>();
         final Map<Long, List<BarChunk>> tens = new ConcurrentHashMap<>();
+        volatile Runnable onStart = () -> { };
+        volatile int countAtStart;
 
         @Override
         public void history(BarChunk chunk) {
@@ -417,6 +546,7 @@ class WarmUpTest {
         public void start(List<TrackedEvent> resumed, Map<Instrument, OptionalLong> pairs) {
             assertNotNull(resumed);
             calls.add("start");
+            onStart.run();
             ready.putAll(pairs);
         }
 

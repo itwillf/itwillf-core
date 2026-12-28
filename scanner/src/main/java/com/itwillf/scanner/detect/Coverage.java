@@ -44,7 +44,9 @@ public final class Coverage {
             pairs = Set.copyOf(all);
         }
         State state = states.putIfAbsent(connection, State.INCOMPLETE);
-        if (state == State.UP) {
+        if (state == null) {
+            complete = false;
+        } else if (state == State.UP) {
             states.put(connection, State.DELIVERING);
             // Connections are counted from 0, so a higher number tells of the ones before it.
             int highest = states.keySet().stream().mapToInt(number -> number).max().orElseThrow();

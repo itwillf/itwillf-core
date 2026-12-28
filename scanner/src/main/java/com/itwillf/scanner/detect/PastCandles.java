@@ -32,7 +32,7 @@ final class PastCandles implements AutoCloseable {
     /** The most that one request returns. */
     private static final int MINUTES_PER_REQUEST = 1_000;
     private static final int PAIRS_AT_A_TIME = 4;
-    /** Then the other pairs no longer wait for it. */
+    /** Then the other pairs no longer wait for it, if there are enough of them. */
     private static final int MAX_FAILURES = 3;
     /** Those that are done wait here, and hold up the rest once it is full. A day has about 100 KB. */
     private static final int MAX_DONE = 50;
@@ -44,7 +44,7 @@ final class PastCandles implements AutoCloseable {
     private final ScheduledThreadPoolExecutor workers;
     private final BlockingQueue<Day> done = new ArrayBlockingQueue<>(MAX_DONE);
     private final Set<Instrument> wanted = ConcurrentHashMap.newKeySet();
-    /** Those of them that others should wait for. */
+    /** Those of them that should come soon. */
     private final Set<Instrument> expected = ConcurrentHashMap.newKeySet();
 
     /**
@@ -82,9 +82,14 @@ final class PastCandles implements AutoCloseable {
         expected.remove(pair);
     }
 
-    /** Whether there is a pair that others should wait for. */
+    /** Whether there is a pair that should come soon. */
     boolean isBusy() {
         return !expected.isEmpty();
+    }
+
+    /** Whether there is any pair left to fetch, however often it failed. */
+    boolean isFetching() {
+        return !wanted.isEmpty();
     }
 
     /** The next pair that is done, or null if there is none within this time. */
@@ -108,7 +113,7 @@ final class PastCandles implements AutoCloseable {
             int count = failures + 1;
             if (count == MAX_FAILURES) {
                 // Not before, since the first failure may only mean that the adapter is closing.
-                log.warn("Cannot get the past of {} yet, trying again and going on without it: {}",
+                log.warn("Cannot get the past of {} yet, trying again: {}",
                         Failures.printable(pair.symbol()), Failures.describe(e));
                 expected.remove(pair);
             }

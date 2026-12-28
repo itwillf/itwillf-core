@@ -1,6 +1,7 @@
 package com.itwillf.scanner.detect;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.itwillf.core.MarketWatch;
 import com.itwillf.core.detect.DetectionSettings;
@@ -60,6 +61,18 @@ class HeartbeatTest {
 
         second(NOW + 1_000, 3);
         assertEquals(status(NOW + 2_000, false), heartbeat(NOW + 2_000));
+    }
+
+    /** The scanner lives, so the page should hear that it is not well. */
+    @Test
+    void isDownIfTheDetectionCouldNotBegin() {
+        assertThrows(NullPointerException.class, () -> watch.start(List.of(), null));
+        second(NOW, 0);
+        assertEquals(status(NOW + 1_000, false), heartbeat(NOW + 1_000));
+
+        ready();
+        second(NOW + 1_000, 0);
+        assertEquals(status(NOW + 2_000, true), heartbeat(NOW + 2_000));
     }
 
     private void ready() {

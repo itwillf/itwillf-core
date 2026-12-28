@@ -9,6 +9,7 @@ import com.itwillf.core.event.EventMemory;
 import com.itwillf.core.event.Level;
 import com.itwillf.core.event.Phase;
 import com.itwillf.core.event.TrackedEvent;
+import com.itwillf.core.status.ScannerStatus;
 import com.itwillf.store.Database;
 import com.itwillf.store.EventJson;
 import com.itwillf.store.EventStore;
@@ -16,6 +17,7 @@ import com.itwillf.store.testing.EventSamples;
 import com.itwillf.store.testing.TestDatabase;
 import com.zaxxer.hikari.HikariDataSource;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -90,6 +92,63 @@ class EventPublisherTest {
         FakeBinance.await("the phase", () -> stored(A).phase() == Phase.PEAKING);
         long tookMs = (System.nanoTime() - changedAt) / 1_000_000;
         assertTrue(tookMs < 500, tookMs + " ms");
+    }
+
+    /** PostgreSQL stores no zero characters. */
+    @Test
+    void anEventThatTheDatabaseRejectsHarmsNoOther(CapturedOutput output) {
+        assertOnlyThisOneIsDropped(event(A, "A\u0000C", Level.MOVE, Phase.BUILDING, 0), output);
+    }
+
+    @Test
+    void anEventThatCannotBeWrittenDownHarmsNoOther(CapturedOutput output) {
+        TrackedEvent good = event(A, "ABC", Level.MOVE, Phase.BUILDING, 0);
+        // There is no such date in any time zone's calendar.
+        assertOnlyThisOneIsDropped(new TrackedEvent(EventSamples.pump(A, "ABC", Level.MOVE, Phase.BUILDING,
+                START, Instant.MAX), good.memory()), output);
+    }
+
+    private void assertOnlyThisOneIsDropped(TrackedEvent bad, CapturedOutput output) {
+        publisher.close();
+        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), Duration.ofSeconds(30));
+        // All in one batch, and the bad one in the middle.
+        for (int i = 0; i < 10; i++) {
+            publisher.changed(event(new UUID(1, i), "C" + i, Level.MOVE, Phase.BUILDING, i));
+        }
+        publisher.changed(bad);
+        for (int i = 10; i < 20; i++) {
+            publisher.changed(event(new UUID(1, i), "C" + i, Level.MOVE, Phase.BUILDING, i));
+        }
+        publisher.start(() -> Optional.of(new ScannerStatus(START, 7, List.of())));
+        publisher.begin();
+
+        FakeBinance.await("the other events", () -> store.latest(50).size() == 20);
+        FakeBinance.await("a heartbeat, on time", () -> store.statusJson().isPresent());
+        assertEquals(0, publisher.waiting());
+
+        // It fails again with every change, but that is no news.
+        publisher.changed(bad);
+        publisher.changed(event(new UUID(1, 0), "C0", Level.MOVE, Phase.PEAKING, 30));
+        FakeBinance.await("the next change", () -> stored(new UUID(1, 0)).phase() == Phase.PEAKING);
+        FakeBinance.await("the end of it", () -> publisher.waiting() == 0);
+        assertEquals(1, output.getAll().lines().filter(line -> line.contains("WARN")
+                && line.contains(A.toString())).count(), output.getAll());
+        assertEquals(0, count(output, "Cannot publish"));
+        assertEquals(0, count(output, "ERROR"));
+    }
+
+    @Test
+    void aHeartbeatThatFailsHoldsUpNoEvent(CapturedOutput output) {
+        publisher.close();
+        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), Duration.ofMillis(50));
+        publisher.start(() -> {
+            throw new IllegalStateException("made up by the test");
+        });
+        publisher.begin();
+        FakeBinance.await("failure", () -> output.getAll().contains("made up by the test"));
+        publisher.changed(event(A, "ABC", Level.MOVE, Phase.BUILDING, 0));
+
+        FakeBinance.await("the event", () -> !store.latest(1).isEmpty());
     }
 
     @Test

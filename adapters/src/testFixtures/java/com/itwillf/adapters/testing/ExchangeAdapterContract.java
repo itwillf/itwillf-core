@@ -110,6 +110,16 @@ public abstract class ExchangeAdapterContract {
         assertTrue(calls.get(1) instanceof Traded, calls.toString());
     }
 
+    /** Or nobody could tell a slow connection from one that does not exist. */
+    @Test
+    void aConnectionIsDownBeforeItIsUp() {
+        watch(A);
+        listener.await("connection", () -> listener.calls(Connected.class).size() >= 2);
+
+        assertEquals(new Connected(0, false), listener.calls().getFirst());
+        assertEquals(List.of(new Connected(0, false), new Connected(0, true)), listener.calls(Connected.class));
+    }
+
     @Test
     void handlesNonAsciiSymbols() {
         String symbol = "币安人生USDT";
@@ -158,7 +168,7 @@ public abstract class ExchangeAdapterContract {
 
     /** Pairs A and B were covered on one connection, and A had trade 1. */
     private void assertLostAndFound() {
-        listener.await("connection up again", () -> listener.calls(Connected.class).size() >= 3);
+        listener.await("connection up again", () -> listener.calls(Connected.class).size() >= 4);
         trade(A, 9);
         listener.awaitTrade(A, 9);
 
@@ -186,7 +196,7 @@ public abstract class ExchangeAdapterContract {
     private long lastReceivedBefore(Call end) {
         long receivedMs = 0;
         for (Call call : listener.calls(Call.class)) {
-            if (call.equals(end)) {
+            if (call == end) { // An equal one came at the start.
                 break;
             } else if (call instanceof Alive alive) {
                 receivedMs = alive.receivedMs();
@@ -208,7 +218,7 @@ public abstract class ExchangeAdapterContract {
         listener.awaitTrade(A, 1);
         listener.awaitTrade(B, 1);
 
-        assertEquals(List.of(new Connected(0, true)), listener.calls(Connected.class));
+        assertEquals(List.of(new Connected(0, false), new Connected(0, true)), listener.calls(Connected.class));
         assertEquals(List.of(), listener.calls(Gapped.class));
         assertEquals(2, listener.calls(Covered.class).size(), "A was covered once");
     }

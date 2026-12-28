@@ -84,7 +84,7 @@ class BinanceAdapterTest {
         for (String symbol : symbols) {
             listener.awaitCovered(symbol, 1);
         }
-        listener.await("connection", () -> !listener.calls(Connected.class).isEmpty());
+        listener.await("connection", () -> listener.calls(Connected.class).contains(new Connected(0, true)));
     }
 
     private void list(String... symbols) {
@@ -105,7 +105,7 @@ class BinanceAdapterTest {
 
     private void assertNothingLost() {
         assertEquals(List.of(), gaps());
-        assertEquals(List.of(new Connected(0, true)), listener.calls(Connected.class));
+        assertEquals(List.of(new Connected(0, false), new Connected(0, true)), listener.calls(Connected.class));
     }
 
     private long timeOf(String symbol, long id) {
@@ -558,7 +558,7 @@ class BinanceAdapterTest {
         listener.await("gap", () -> !gaps().isEmpty());
         binance.answerRequests(true);
         listener.awaitCovered(A, 2);
-        listener.await("connection", () -> listener.calls(Connected.class).size() == 3);
+        listener.await("connection", () -> listener.calls(Connected.class).size() == 4);
 
         assertEquals(Set.of(A), gaps().getFirst().symbols());
         assertEquals(Gap.OPEN, gaps().getFirst().toMs());
@@ -807,6 +807,18 @@ class BinanceAdapterTest {
         for (Socket socket : accepted) {
             socket.close();
         }
+    }
+
+    @Test
+    void everyConnectionIsReportedWhileItConnects() {
+        pairsPerConnection = 1;
+        silence = Duration.ofMinutes(1); // So that neither fails.
+        binance.answerRequests(false);
+        list(A, B);
+        start(listener);
+
+        listener.await("both connections", () -> listener.calls(Connected.class).size() == 2);
+        assertEquals(Set.of(new Connected(0, false), new Connected(1, false)), Set.copyOf(listener.calls()));
     }
 
     @Test
@@ -1080,7 +1092,7 @@ class BinanceAdapterTest {
         };
         list(A);
         start(failing);
-        failing.await("connection", () -> !failing.calls(Connected.class).isEmpty());
+        failing.await("connection", () -> failing.calls(Connected.class).contains(new Connected(0, true)));
 
         binance.cutConnections();
         failing.awaitCovered(A, 2);

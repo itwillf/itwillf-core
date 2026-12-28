@@ -1,11 +1,9 @@
 package com.itwillf.scanner.detect;
 
 import static com.itwillf.scanner.detect.PastCandles.HOUR_MS;
-import static com.itwillf.scanner.detect.PastCandles.MINUTE_MS;
 import static java.util.Objects.requireNonNull;
 
 import com.itwillf.core.event.TrackedEvent;
-import com.itwillf.core.market.Bar;
 import com.itwillf.core.market.BarChunk;
 import com.itwillf.core.market.ExchangeAdapter;
 import com.itwillf.core.market.Instrument;
@@ -14,15 +12,12 @@ import com.itwillf.store.StoreException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
@@ -32,8 +27,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Gives the detection its past, on a thread of its own: first what is stored, then candles from the
- * exchange for the pairs that lack more than an hour of the past day. Once every pair has its past,
- * it takes over publishing and lets the detection begin. After that it does the same for each pair
+ * exchange for the pairs that lack more than an hour of the past day. Once the pairs have their past,
+ * except for a few that keep failing, it takes over publishing and lets the detection begin. After that it does the same for each pair
  * that appears later.
  */
 public final class WarmUp implements AutoCloseable {
@@ -52,7 +47,8 @@ public final class WarmUp implements AutoCloseable {
 
     /**
      * @param retryMin    how long to wait after a failure; it doubles with each further one
-     * @param retryMax    the longest wait
+     * @param retryMax    the longest wait; also how long a pair that is fetched may wait to be
+     *                    stored together with others
      * @param connections how long to wait for the other connections after the first second of any
      * @param poll        how often to look for new pairs
      */
@@ -71,6 +67,8 @@ public final class WarmUp implements AutoCloseable {
      * hold about 50 MB.
      */
     private static final int BATCH = 500;
+    /** Of the pairs, to begin. Without most of them the detection does not know the market. */
+    private static final double MIN_PREPARED_SHARE = 0.9;
     private static final Duration CLOSE_LIMIT = Duration.ofSeconds(1);
 
     private final String exchange;
@@ -85,10 +83,13 @@ public final class WarmUp implements AutoCloseable {
     private Executor loop;
     private PastCandles candles;
     private KnownMinutes known;
+    /** The hour to read next. */
+    private long hourMs;
+    private boolean haveRead;
     private Set<Instrument> lastCovered = Set.of();
     /** The pairs that are covered and ready, or on their way there. */
     private final Set<Instrument> taken = new HashSet<>();
-    private final List<PastCandles.Day> fetched = new ArrayList<>();
+    private final FetchedDays fetched = new FetchedDays();
     /** The pairs that have their past but are not evaluated yet. */
     private final Map<Instrument, OptionalLong> prepared = new HashMap<>();
     private final Set<Instrument> evaluated = new HashSet<>();
@@ -137,9 +138,12 @@ public final class WarmUp implements AutoCloseable {
 
     private void run() {
         try {
-            readStored();
             while (true) {
                 try {
+                    if (!haveRead) {
+                        readStored();
+                        haveRead = true;
+                    }
                     lookForPairs();
                 } catch (RuntimeException | Error e) {
                     // The next round goes on where this one stopped.
@@ -157,10 +161,12 @@ public final class WarmUp implements AutoCloseable {
     /** One hour at a time, because an hour of 10 s bars alone can take 70 MB. */
     private void readStored() throws InterruptedException {
         long startedAt = System.nanoTime();
-        long fromMs = PastCandles.startOfPast(clock.millis());
-        known = new KnownMinutes(fromMs);
+        if (known == null) {
+            hourMs = PastCandles.startOfPast(clock.millis());
+            known = new KnownMinutes(hourMs);
+        }
         int blocks = 0;
-        for (long hourMs = fromMs; hourMs < clock.millis(); hourMs += HOUR_MS) {
+        for (; hourMs < clock.millis(); hourMs += HOUR_MS) {
             Instant hour = Instant.ofEpochMilli(hourMs);
             for (int barSeconds : new int[] {60, 10}) {
                 blocks += handOver(persistently("read price history", () -> read(barSeconds, hour)));
@@ -204,22 +210,36 @@ public final class WarmUp implements AutoCloseable {
         if (day != null && taken.contains(day.pair())) {
             fetched.add(day);
         }
-        boolean waiting = candles.isBusy();
-        if (!fetched.isEmpty() && (fetched.size() >= BATCH || !waiting)) {
+        if (isStoringDue()) {
+            // This may last as long as an outage of the database, so look at the pairs again then.
             storeFetched();
+            return;
         }
-        if (waiting || !fetched.isEmpty()) {
+        if (candles.isBusy()) {
             return;
         }
         if (started) {
             if (!prepared.isEmpty()) {
                 Map<Instrument, OptionalLong> pairs = Map.copyOf(prepared);
-                onLoop(() -> target.ready(pairs));
-                evaluate(pairs);
+                evaluate(pairs, () -> target.ready(pairs));
             }
-        } else if (connected) {
+        } else if (connected && isEnough(prepared.size())) {
             begin();
         }
+    }
+
+    /** Storing costs about the same for one pair as for many, so late ones wait for others. */
+    private boolean isStoringDue() {
+        if (fetched.size() == 0 || candles.isBusy()) {
+            return fetched.size() >= BATCH;
+        }
+        return !candles.isFetching() || fetched.size() >= BATCH
+                || !started && isEnough(prepared.size() + fetched.size())
+                || fetched.haveWaited(timing.retryMax());
+    }
+
+    private boolean isEnough(int pairs) {
+        return !taken.isEmpty() && pairs >= MIN_PREPARED_SHARE * taken.size();
     }
 
     private boolean isConnected() {
@@ -241,7 +261,7 @@ public final class WarmUp implements AutoCloseable {
                 candles.forget(pair);
                 prepared.remove(pair);
                 evaluated.remove(pair);
-                fetched.removeIf(day -> day.pair().equals(pair));
+                fetched.remove(pair);
             }
         }
         ready = evaluated.size();
@@ -257,17 +277,8 @@ public final class WarmUp implements AutoCloseable {
         lastCovered = covered;
     }
 
-    /** As hour blocks, one for all of the pairs. */
     private void storeFetched() throws InterruptedException {
-        Map<Long, Map<Instrument, Bar[]>> hours = new TreeMap<>();
-        for (PastCandles.Day day : fetched) {
-            for (int from = 0; from < day.minutes().length; from += 60) {
-                hours.computeIfAbsent(day.fromMs() + from * MINUTE_MS, start -> new HashMap<>())
-                        .put(day.pair(), Arrays.copyOfRange(day.minutes(), from, from + 60));
-            }
-        }
-        List<BarChunk> chunks = new ArrayList<>();
-        hours.forEach((startMs, bars) -> chunks.add(new BarChunk(exchange, 60, startMs, bars)));
+        List<BarChunk> chunks = fetched.chunks(exchange);
         for (BarChunk chunk : chunks) {
             loop.execute(() -> target.history(chunk));
         }
@@ -275,8 +286,7 @@ public final class WarmUp implements AutoCloseable {
         for (BarChunk chunk : chunks) {
             persistently("store past candles", () -> put(chunk));
         }
-        fetched.forEach(day -> prepared.put(day.pair(), day.listedAt()));
-        fetched.clear();
+        prepared.putAll(fetched.takeAll());
     }
 
     private Void put(BarChunk chunk) {
@@ -293,16 +303,24 @@ public final class WarmUp implements AutoCloseable {
         // Nothing may come between this and the resuming: what the store holds is ours to change now.
         started = true;
         Map<Instrument, OptionalLong> pairs = Map.copyOf(prepared);
-        onLoop(() -> target.start(resumed, pairs));
-        evaluate(pairs);
+        evaluate(pairs, () -> target.start(resumed, pairs));
         log.info("Warmed up: {} pairs are ready, {} of them new", pairs.size(),
                 pairs.values().stream().filter(OptionalLong::isPresent).count());
     }
 
-    private void evaluate(Map<Instrument, OptionalLong> pairs) {
-        prepared.keySet().removeAll(pairs.keySet());
+    /** {@code begin} tells the target of these pairs. If it fails, they come again. */
+    private void evaluate(Map<Instrument, OptionalLong> pairs, Runnable begin) throws InterruptedException {
+        // Counted first, because a heartbeat may follow at once.
         evaluated.addAll(pairs.keySet());
         ready = evaluated.size();
+        try {
+            onLoop(begin);
+        } catch (RuntimeException e) {
+            evaluated.removeAll(pairs.keySet());
+            ready = evaluated.size();
+            throw e;
+        }
+        prepared.keySet().removeAll(pairs.keySet());
     }
 
     // Helpers

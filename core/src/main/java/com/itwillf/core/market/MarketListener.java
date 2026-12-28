@@ -22,5 +22,6 @@ public interface MarketListener {
 
     void onGap(int connection, Gap gap);
 
+    /** The first call for each connection says that it is down, as soon as it is needed. */
     void onConnection(ConnectionState state);
 }

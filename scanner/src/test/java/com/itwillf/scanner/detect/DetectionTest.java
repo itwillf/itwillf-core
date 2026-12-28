@@ -32,10 +32,14 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
 
 /** The whole app in real time, with 12 pairs that traded quietly for days and trade on. */
+@ExtendWith(OutputCaptureExtension.class)
 class DetectionTest {
 
     private static final Instrument[] PAIRS = IntStream.range(0, 12)
@@ -81,7 +85,7 @@ class DetectionTest {
     }
 
     @Test
-    void aPumpBecomesAnEventThatGoesOnAfterARestart() throws InterruptedException {
+    void aPumpBecomesAnEventThatGoesOnAfterARestart() {
         Event before;
         int requests;
         try (var app = start()) {
@@ -98,7 +102,10 @@ class DetectionTest {
             assertEquals(2 * PAIRS.length, requests);
         }
 
-        try (var app = start()) {
+        Instant restartedAt = Instant.now();
+        try (var app = run()) {
+            // The event goes on at once, before any window is whole again.
+            awaitHeartbeat(restartedAt);
             pump(1.12);
             Event after = awaitEvent(event -> event.priceChangePct() > 11);
             assertEquals(before.id(), after.id());
@@ -111,18 +118,20 @@ class DetectionTest {
     }
 
     @Test
-    void aDroppedConnectionMakesNoEvent() throws InterruptedException {
+    void aDroppedConnectionMakesNoEvent() {
         try (var app = start()) {
             binance.refuseConnections(true);
+            int attempts = binance.attempts().size();
             binance.cutConnections();
             // Meanwhile a coin moves, and nobody sees the way there.
-            Thread.sleep(3_000);
+            FakeBinance.await("another attempt", () -> binance.attempts().size() > attempts);
             prices.put(PUMPED, PRICE * 1.3);
             binance.refuseConnections(false);
             binance.awaitConnections(2);
             binance.awaitSubscribed(PUMPED);
             burst(PUMPED, PRICE * 1.3);
-            Thread.sleep(20_000);
+            // The shortest window is whole again after 10 s, and only then could it be wrong.
+            awaitSeconds(app, 13);
         }
         assertEquals(List.of(), store.latest(50));
     }
@@ -142,23 +151,30 @@ class DetectionTest {
     }
 
     @Test
-    void collectsWhileTheDatabaseIsDownAndWarmsUpOnceItIsBack() throws InterruptedException {
+    void collectsWhileTheDatabaseIsDownAndWarmsUpOnceItIsBack(CapturedOutput output) {
         TestDatabase.cutOff(url);
         try (var app = run()) {
             binance.awaitSubscribed(PUMPED);
-            Thread.sleep(3_000);
+            FakeBinance.await("outage", () -> output.getAll().contains("Cannot read price history"));
             TestDatabase.restore(url);
             awaitHeartbeat(Instant.EPOCH);
         }
     }
 
-    /** Once it is warm and has seen the longest of the short windows. */
-    private ConfigurableApplicationContext start() throws InterruptedException {
+    /** Once it is warm and has seen the shortest window. */
+    private ConfigurableApplicationContext start() {
         Instant startedAt = Instant.now();
         var app = run();
         awaitHeartbeat(startedAt);
-        Thread.sleep(12_000);
+        awaitSeconds(app, 11);
         return app;
+    }
+
+    /** Waits until the detection has evaluated this many more seconds. */
+    private static void awaitSeconds(ConfigurableApplicationContext app, int count) {
+        LiveWatch watch = app.getBean(LiveWatch.class);
+        long fromMs = watch.state().lastSecondMs();
+        FakeBinance.await(count + " seconds", () -> watch.state().lastSecondMs() >= fromMs + count * 1_000L);
     }
 
     private ConfigurableApplicationContext run() {
