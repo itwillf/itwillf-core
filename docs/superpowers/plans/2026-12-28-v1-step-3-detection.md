@@ -22,7 +22,7 @@ Steps 1 and 2 are merged and collecting: 1,389 pairs, about 70 trades a second, 
 
 **Needed from the maintainer before this is merged, not before it is built:**
 
-1. The production database attached to `itwillf-web` as well, which sets its `DATABASE_URL`. Without it the web deploy fails and today's page stays.
+1. The production database attached to `itwillf-web` as well, which sets its `DATABASE_URL`. Without it the web app does not start. Fly does not roll back a rolling deploy that fails, so the only machine, and with it the page, could stay down. The deploy therefore checks for the secret first, and fails before it touches the web app.
 2. A second web machine: `fly scale count 2 -a itwillf-web`. Only one was running on 2026-12-28, so every deploy would interrupt the public page. The organization's limit of 3 machines has to go up for it.
 
 ## Decisions
@@ -125,17 +125,17 @@ final class WeightBudget {                       // shared by every request of B
 
 Binance: `GET /api/v3/klines?symbol=&interval=1m&startTime=&endTime=&limit=1000`, weight 2. Fields by position: 0 start, 1 open, 2 high, 3 low, 4 close, 7 quote volume, 8 trades, 10 taker buy quote volume. Seller volume is 7 minus 10, never below 0. A candle with 0 trades is `Bar.NONE`. `firstTradedMs` asks with `startTime=0&limit=1`. `exchangeInfo` weighs 20.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `BinanceRestTest.readsCandles`: two candles, one without trades, give a `Bar(open, high, low, close, buy, sell, trades)` with exact values and a `Bar.NONE`.
   - `encodesTheSymbol`: a request for `币安人生USDT` arrives at the fake server with that symbol decoded.
   - `rejectsACandleThatMakesNoSense`: a negative price, a NaN or a start off the minute throws `IOException`.
   - `rateLimitStopsEveryRequest`: after a 429 with `Retry-After: 2`, neither a candle nor a pair list request reaches the server within 2 s.
   - `WeightBudgetTest`: with 10 a minute, five takes of 2 pass at once, the sixth waits until the first is a minute old, and `blockedFor` holds up all takes. Uses a fake clock.
   - Contract: `candlesMatchTheTradesOfTheMinute`; `closeBreaksOffACandleRequest`.
-- [ ] **Step 2: Run them.** `./gradlew :adapters:test --tests '*BinanceRestTest' --tests '*WeightBudgetTest'`. Expected: FAIL, does not compile.
-- [ ] **Step 3: Implement.** Parse with the streaming parser, like the pair list, and reuse its deadline for a stalled body.
-- [ ] **Step 4: Run `./gradlew :adapters:test`.** Expected: PASS.
-- [ ] **Step 5: Commit** `Fetch past candles from Binance within its request limit`
+- [x] **Step 2: Run them.** `./gradlew :adapters:test --tests '*BinanceRestTest' --tests '*WeightBudgetTest'`. Expected: FAIL, does not compile.
+- [x] **Step 3: Implement.** Parse with the streaming parser, like the pair list, and reuse its deadline for a stalled body.
+- [x] **Step 4: Run `./gradlew :adapters:test`.** Expected: PASS.
+- [x] **Step 5: Commit** `Fetch past candles from Binance within its request limit`
 
 ---
 
@@ -178,14 +178,14 @@ static CoinTable CoinsFile.read();                 // from the class path
 
 A rate comes from the pair with the most volume among `QUOTE/dollar`; if there is none, from `dollar/QUOTE` as 1 ÷ price. A dollar as quote is always 1. A dollar as base is priced by its own pair.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `CoinTableTest`: WBTC → `Coin(BTC, 1)`; SQQQB → `Coin(QQQB, -3)`; AAPLB → `Stocks`; USDC, EUR, PAXG, BTC and ETH → `Nothing`; JUP, ARB, SHIB and an unknown name → `CryptoMarket`.
   - `UsdRatesTest`: XYZ/BTC uses BTC/USDT; TRY comes from 1 ÷ USDT/TRY, for which `isInverseSource` is true and for USDC/TRY false; a rate 61 s old is NaN; a quote with no source is NaN; USDC/USDT at 0.97 leaves USDC as a quote at 1.
   - `CoinsFileTest`: the real file loads; no name is in two lists; every tracker's coin exists and is not itself a tracker; a misspelled key fails with its name.
-- [ ] **Step 2: Run them.** `./gradlew :core:test :scanner:test --tests '*Coin*' --tests '*UsdRates*'`. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run them again.** Expected: PASS.
-- [ ] **Step 5: Commit** `Say what each coin is compared with and what it costs in dollars`
+- [x] **Step 2: Run them.** `./gradlew :core:test :scanner:test --tests '*Coin*' --tests '*UsdRates*'`. Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run them again.** Expected: PASS.
+- [x] **Step 5: Commit** `Say what each coin is compared with and what it costs in dollars`
 
 ---
 
@@ -237,7 +237,7 @@ $250,000 in 24 hours, $25,000 and 10 trades in the window, 5× usual, volume flo
 
 Keep one float for the last price and one for the volume of each 10 s and each minute, and recompute from those. A normal is refreshed every 5 minutes, and every minute under 24 hours of age, spread evenly over the seconds.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `spreadOfARandomWalk`: 24 h of generated 10 s bars with a known standard deviation give that value within 5%, for each window.
   - `aThinPairHasASpread`: 94% of windows without a trade and hops of 1% in the rest give a spread of at least 0.5%.
   - `theLast15MinutesDoNotCount`: a tenfold volume in the last 14 minutes changes nothing; 14 minutes more changes `usualVolume`.
@@ -245,10 +245,10 @@ Keep one float for the last price and one for the volume of each 10 s and each m
   - `aGapIsLeftOut`: an unknown hour with a 10% jump across it changes the spread by less than 1%.
   - `shortWindowsFromMinutes`: with only 60 s blocks, the 10 s spread is the minute's × √(1/6).
   - `blend`: at 0 h equals typical, at 12 h is halfway for each number, from 24 h on equals own; `usualVolume` is the own one throughout.
-- [ ] **Step 2: Run them.** `./gradlew :core:test --tests '*detect*'`. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run them again, and measure** `normal` for all four windows of 3,000 full pairs. Expected: PASS, and under 1.5 s in total on one core, so that every 5 minutes costs 0.3 s a minute. Write the figure in the report.
-- [ ] **Step 5: Commit** `Work out what is normal for each pair`
+- [x] **Step 2: Run them.** `./gradlew :core:test --tests '*detect*'`. Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run them again, and measure** `normal` for all four windows of 3,000 full pairs. Expected: PASS, and under 1.5 s in total on one core, so that every 5 minutes costs 0.3 s a minute. Write the figure in the report.
+- [x] **Step 5: Commit** `Work out what is normal for each pair`
 
 ---
 
@@ -308,7 +308,7 @@ public interface Prices {                          // dollars; NaN if unknown or
 
 A liquid coin has $250,000 in 24 hours on its largest dollar pair, which speaks for it. Stocks, trackers and coins compared with nothing are not in the crypto median. A detection on an inverse source, such as USDT/TRY, is scored in the quote currency, and its `coin` is `USDT/TRY`.
 
-- [ ] **Step 1: Write the failing tests.** The market is 60 liquid coins with ordinary noise.
+- [x] **Step 1: Write the failing tests.** The market is 60 liquid coins with ordinary noise.
   - `quietMarketDetectsNothing`: an hour of noise gives no detection.
   - `pumpInEachWindow`: +4% in 10 s, 30 s, 60 s and 5 min on 10× volume is detected with that window, `startPrice` within 0.1%, and `atMs` at most 3 s after the conditions are first met.
   - `volumeWithoutPrice`: 8× volume at a flat price gives `volume` and not `price`.
@@ -321,10 +321,10 @@ A liquid coin has $250,000 in 24 hours on its largest dollar pair, which speaks 
   - `belowEachMinimum`: one test per minimum, just under and just over.
   - `otherQuotes`: XYZ/BTC, flat in BTC while BTC gains 3%, moves 3% in dollars; without a BTC rate for 61 s it is not evaluated.
   - `lateCorrection`: a second marked unknown after closing takes its windows out again.
-- [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Keep the past 6 minutes per pair in arrays and running sums; do not allocate per pair and second.
-- [ ] **Step 4: Run them again, and measure** 60 s of `closed` for 3,000 pairs. Expected: PASS, and under 1.5 s of CPU.
-- [ ] **Step 5: Commit** `Detect unusual moves against a pair's own normal and the market`
+- [x] **Step 2: Run them.** Expected: FAIL.
+- [x] **Step 3: Implement.** Keep the past 6 minutes per pair in arrays and running sums; do not allocate per pair and second.
+- [x] **Step 4: Run them again, and measure** 60 s of `closed` for 3,000 pairs. Expected: PASS, and under 1.5 s of CPU.
+- [x] **Step 5: Commit** `Detect unusual moves against a pair's own normal and the market`
 
 ---
 
@@ -373,7 +373,7 @@ final class Links { static String trade(Instrument pair); static String chart(In
 
 Headlines are the table in section 7.6, with "buyers ≥ 55%" measured since the start. Trade links are `https://www.binance.com/en/trade/{BASE}_{QUOTE}?type=spot`, charts `https://www.tradingview.com/chart/?symbol=BINANCE:{SYMBOL}`, both percent-encoded.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `EventBookTest`: one test for each rule above, named after it, with exact times: 59 s and 60 s without an extreme, 74% and 76% kept, 4:59 and 5:00 quiet, 29 and 31 minutes for a reopening.
   - `collapseOnHighVolumeIsFading`: a pump falling back halfway on record volume stays one event, fading, not an alert if it was not one.
   - `fallThroughTheStart`: +10%, then to −4% of the start: two events, the second −4%, not −14%.
@@ -382,10 +382,10 @@ Headlines are the table in section 7.6, with "buyers ≥ 55%" measured since the
   - `AlertBarTest`: the 4th alert within 60 minutes needs 1.15×, the 5th 1.15²; twice the bar always passes; after 61 minutes it is normal again.
   - `WordingTest`: every row of the table at 55% and 54.9%. No template contains "buy now", "sell now", "guaranteed", "will rise", "will fall", "signal", "opportunity", "target" or "profit".
   - `LinksTest`: `币安人生`/USDT gives valid ASCII URLs.
-- [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run them again.** Expected: PASS.
-- [ ] **Step 5: Commit** `Turn detections into one event per coin`
+- [x] **Step 2: Run them.** Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run them again.** Expected: PASS.
+- [x] **Step 5: Commit** `Turn detections into one event per coin`
 
 ---
 
@@ -413,13 +413,13 @@ public final class MarketWatch implements BarSink {
 }
 ```
 
-- [ ] **Step 1: Write the failing scenario tests.** Trades go through the real `SecondBars` and `BarRecorder` into `MarketWatch`, with 24 h of history and 60 other coins. Assert the exact list of events, with level, last phase, direction and end reason, for every scenario in section 12 of the spec except the two-exchange one: a single-coin pump; a drop; volume without price; a stray print; a pump that collapses on high volume; a pump that falls through its start; a feed delayed by a steady 3 s; the whole market −8%; a disconnect and reconnect; a new listing that jumps; WBTC with and without BTC.
+- [x] **Step 1: Write the failing scenario tests.** Trades go through the real `SecondBars` and `BarRecorder` into `MarketWatch`, with 24 h of history and 60 other coins. Assert the exact list of events, with level, last phase, direction and end reason, for every scenario in section 12 of the spec except the two-exchange one: a single-coin pump; a drop; volume without price; a stray print; a pump that collapses on high volume; a pump that falls through its start; a feed delayed by a steady 3 s; the whole market −8%; a disconnect and reconnect; a new listing that jumps; WBTC with and without BTC.
   - Add `twoConnections`: one connection runs 4 s behind the other, and a pump on each is found once.
   - Add `sameInputSameEvents`: two runs give equal events.
-- [ ] **Step 2: Run them.** `./gradlew :core:test --tests '*ScenarioTest'`. Expected: FAIL.
-- [ ] **Step 3: Implement `MarketWatch`.** It only connects the parts.
-- [ ] **Step 4: Run `./gradlew :core:test`.** Expected: PASS.
-- [ ] **Step 5: Commit** `Run the spec's scenarios from trades to events`
+- [x] **Step 2: Run them.** `./gradlew :core:test --tests '*ScenarioTest'`. Expected: FAIL.
+- [x] **Step 3: Implement `MarketWatch`.** It only connects the parts.
+- [x] **Step 4: Run `./gradlew :core:test`.** Expected: PASS.
+- [x] **Step 5: Commit** `Run the spec's scenarios from trades to events`
 
 ---
 
@@ -445,16 +445,16 @@ public List<Event> publishTracked(List<TrackedEvent> events);
 public List<TrackedEvent> resumable(String exchange, Instant endedAfter);
 ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `memoryComesBack`: what `publishTracked` stored is returned equal by `resumable`, including non-ASCII symbols.
   - `memoryStaysPrivate`: `latest` and `changedAfter` return JSON without it.
   - `endedLongAgoIsNotResumed`; `anEventWithoutMemoryIsNotResumed`; `oneUnreadableMemoryIsSkipped`, and the others are returned.
   - `CleanupTest.forgetsOldMemory`: cleared 61 minutes after the end, kept at 59 and for open events; the revision does not change.
   - `thePreviousVersionCanStillWrite`: the insert as version 2 of the scanner makes it works on the new schema.
-- [ ] **Step 2: Run them.** `./gradlew :store:test`. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run them again.** Expected: PASS.
-- [ ] **Step 5: Commit** `Store what an event needs to go on after a restart`
+- [x] **Step 2: Run them.** `./gradlew :store:test`. Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run them again.** Expected: PASS.
+- [x] **Step 5: Commit** `Store what an event needs to go on after a restart`
 
 ---
 
@@ -477,17 +477,17 @@ public List<TrackedEvent> resumable(String exchange, Instant endedAfter);
 - `Takeover`: `EventStore.claim()` when warm-up is done, not at start, so the old scanner goes on publishing meanwhile. A scanner that finds itself replaced stops publishing. If the stored heartbeat is then more than 2 minutes old, it claims again: the new scanner has failed. Step 5's lock replaces this.
 - `MinuteReport` also prints `ready`, `detections`, `eventsOpen`, `eventsWaiting` and `secondMsMax`, the longest time one second took to evaluate.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `WarmUpTest`: with full history no candle is requested; with none, two requests a pair; stored hour blocks are read back; a pair listed an hour ago is `ready` with its first minute; a pair that merely lacks history is not marked as new; one pair that always fails does not hold up the rest.
   - `EventPublisherTest`: 100 changes of one event while the database is stopped arrive as its last state when it returns; a phase change is stored within 500 ms; `close` publishes what waits.
   - `HeartbeatTest`: none before warm-up ends; `up` is false 15 s after the last second.
   - `TakeoverTest`: with two scanners the older one stops writing without an error a minute in the log; it takes over again when the newer one's heartbeat is 2 minutes old, and not before.
   - `DetectionTest`: a pump sent by `FakeBinance` appears in `event` within 5 s of the trade that first met the conditions; a scanner stopped and started during the pump goes on with the same event id; a dropped connection makes no event.
-- [ ] **Step 2: Run them.** `./gradlew :scanner:test`. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run them again.** Expected: PASS.
-- [ ] **Step 5: Repeat step 2's load test** for 5 minutes with 3,000 pairs and 5,000 trades a second, as described in `docs/load-tests/2026-12-step-2.md`. Expected: no lost trades, and at most 2 s of CPU a minute more than the 3.9 s measured then. Add the result to that file.
-- [ ] **Step 6: Commit** `Detect and publish events in the scanner`
+- [x] **Step 2: Run them.** `./gradlew :scanner:test`. Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run them again.** Expected: PASS.
+- [x] **Step 5: Repeat step 2's load test** for 5 minutes with 3,000 pairs and 5,000 trades a second, as described in `docs/load-tests/2026-12-step-2.md`. Expected: no lost trades, and at most 2 s of CPU a minute more than the 3.9 s measured then. Add the result to that file.
+- [x] **Step 6: Commit** `Detect and publish events in the scanner`
 
 ---
 
@@ -514,14 +514,14 @@ java -jar app.jar replay --days=3 [--bars=10|60] [--itwillf.detection.page-bar=7
 - The first day only builds normals. A pair whose first candle falls inside the period is a new listing.
 - The report gives, per day: events, alerts, both by window and by price or volume, the busiest hour, and one line per alert with time, coin, headline, change, multiple and strength.
 
-- [ ] **Step 1: Write the failing tests.** `ReplayTest`: a pump stored as 10 s bars gives the event `ScenarioTest` gives, within 10 s, and the event tables stay empty. `ArchiveReplayTest`: a small archive with one pump gives one event, a wrong checksum fails, a truncated download is fetched again. `ReplayReportTest`: exact text for two days.
-- [ ] **Step 2: Run them.** Expected: FAIL. **Step 3: Implement. Step 4: Run them again.** Expected: PASS.
-- [ ] **Step 5: Commit** `Replay history and Binance's archive`
-- [ ] **Step 6: Choose the settings.** Download 15 days up to the day before. Tune on days 2 to 11 only. Targets for the median day: **50–150 events and 5–15 alerts**, no single window giving more than 60% of the events. Change the bars and window factors first, then the floors, and the minimums last.
-- [ ] **Step 7: Check them on days 12 to 15,** which were not used. If the median misses a target there, say so in the document; do not tune on these days.
-- [ ] **Step 8: Look at every alert of the last 4 days and 30 random events** against the raw seconds. Classify each as a real move, noise, or wrongly told (phase, direction, start or headline). Fix what is a bug, with a scenario test, and repeat from step 6.
-- [ ] **Step 9: Write `docs/tuning/2026-12-step-3.md`:** the period, the settings, events and alerts per day in both periods, the classification, and what looks doubtful. Put the values in `application.yml`. In `intent/spec.md`, replace the 30 days of one-minute candles in section 12 with what was done, and update the numbers in 7.2.
-- [ ] **Step 10: Commit** `Choose the first settings from two weeks of Binance history`
+- [x] **Step 1: Write the failing tests.** `ReplayTest`: a pump stored as 10 s bars gives the event `ScenarioTest` gives, within 10 s, and the event tables stay empty. `ArchiveReplayTest`: a small archive with one pump gives one event, a wrong checksum fails, a truncated download is fetched again. `ReplayReportTest`: exact text for two days.
+- [x] **Step 2: Run them.** Expected: FAIL. **Step 3: Implement. Step 4: Run them again.** Expected: PASS.
+- [x] **Step 5: Commit** `Replay history and Binance's archive`
+- [x] **Step 6: Choose the settings.** Download 15 days up to the day before. Tune on days 2 to 11 only. Targets for the median day: **50–150 events and 5–15 alerts**, no single window giving more than 60% of the events. Change the bars and window factors first, then the floors, and the minimums last.
+- [x] **Step 7: Check them on days 12 to 15,** which were not used. If the median misses a target there, say so in the document; do not tune on these days.
+- [x] **Step 8: Look at every alert of the last 4 days and 30 random events** against the raw seconds. Classify each as a real move, noise, or wrongly told (phase, direction, start or headline). Fix what is a bug, with a scenario test, and repeat from step 6.
+- [x] **Step 9: Write `docs/tuning/2026-12-step-3.md`:** the period, the settings, events and alerts per day in both periods, the classification, and what looks doubtful. Put the values in `application.yml`. In `intent/spec.md`, replace the 30 days of one-minute candles in section 12 with what was done, and update the numbers in 7.2.
+- [x] **Step 10: Commit** `Choose the first settings from two weeks of Binance history`
 
 ---
 
@@ -533,16 +533,55 @@ java -jar app.jar replay --days=3 [--bars=10|60] [--itwillf.detection.page-bar=7
 - Modify: `ui/vite.config.ts`, `ui/src/live/connection.ts`, `ui/src/live/main.tsx`, `ui/src/index.css`, `PageController`, `LiveProperties`, `LiveConfiguration`, `web/.../application.yml`, `web/build.gradle.kts`, `deploy/fly.web.toml`, `.github/workflows/deploy.yml`, `README.md`
 - Test: `PageControllerTest`, `connection.test.ts`, `format.test.ts`, `ui/e2e/live.spec.ts`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `PageControllerTest`: `/` is the live page with `Cache-Control: no-cache` and an `ETag`; the same `ETag` sent back gives 304; the page loads no script or style from its own site; with `Accept-Encoding: gzip` it arrives compressed. Without `DATABASE_URL` the app does not start, and says why without printing a URL.
   - `connection.test.ts`: `aLongSleepReloadsTheList`: after more than 5 minutes without a synced connection the page asks for `limit=50` and replaces its rows, so one lost in a database restore disappears. After 4 minutes it asks for `sinceRevision`.
   - `format.test.ts`: without a scanner record, or with an exchange down, the empty list says "Waiting for the scanner".
   - `live.spec.ts`, `usableOn4G`: with 1.6 Mbit/s, 150 ms and a CPU slowed 4×, the first row shows within 2.5 s of opening the page. `fontsDoNotHoldUpThePage`: with the font hosts blocked, the row still shows.
-- [ ] **Step 2: Run them.** `./gradlew :web:test`, `cd ui && npm test && npm run e2e -- --trace off`. Expected: FAIL.
-- [ ] **Step 3: Implement.** A small plugin in `vite.config.ts` puts the built script and style into the HTML and fails the build if a file is left over; a `</script` inside the code must be escaped. Turn on `server.compression` for HTML and JSON. Load the font stylesheet without blocking.
-- [ ] **Step 4: Change the deploy.** `web` needs `scanner`, whose release command runs the migrations, so a failed migration keeps the old page. Remove `ITWILLF_LIVE` from `fly.web.toml`.
-- [ ] **Step 5: Run everything.** `./gradlew build` and the browser tests. Expected: PASS. Look at the page at 360 px and at 1,280 px, with alerts, a new listing and an empty list.
-- [ ] **Step 6: Commit** `Show the live page to everyone`
+- [x] **Step 2: Run them.** `./gradlew :web:test`, `cd ui && npm test && npm run e2e -- --trace off`. Expected: FAIL.
+- [x] **Step 3: Implement.** A small plugin in `vite.config.ts` puts the built script and style into the HTML and fails the build if a file is left over; a `</script` inside the code must be escaped. Turn on `server.compression` for HTML and JSON. Load the font stylesheet without blocking.
+- [x] **Step 4: Change the deploy.** `web` needs `scanner`, whose release command runs the migrations, so a failed migration keeps the old page. Remove `ITWILLF_LIVE` from `fly.web.toml`.
+- [x] **Step 5: Run everything.** `./gradlew build` and the browser tests. Expected: PASS. Look at the page at 360 px and at 1,280 px, with alerts, a new listing and an empty list.
+- [x] **Step 6: Commit** `Show the live page to everyone`
+
+---
+
+### What changed while building
+
+Where this differs from the tasks above, this holds.
+
+**Detection**
+
+- Stocks in `coins.yml` were checked against two public lists and the archive, not against each announcement.
+- A tracker whose own coin is not liquid is compared with the median of that coin's group, times the leverage. SOXLB follows SOXXB, which barely trades.
+- A pair without a normal of its own uses the typical spreads and its own mean volume since listing.
+- A coin counts in a median only if its price is at most 1 s old. With 5 s, a crash of the whole market gave false detections.
+- A pair on a slower connection is compared with the market at its own second, not at the latest one.
+- A group with 5 or more liquid coins, of which fewer than 5 have a fresh price, is not evaluated. Only a group that is really small counts as 0.
+- The minimum move must also hold from one traded second earlier, so that what follows a stray print does not count.
+- On an inverse source such as USDT/TRY, prices and amounts are in the quote currency. Minimum volumes stay in dollars.
+- Volume scores have a factor of their own **(tune)**. With one scale, volume alone needed 37× the usual to reach the page.
+- BTC and ETH have a price floor of their own **(tune)**, 0.4 times that of the others. Without it a fall of 2.5% in a minute was no alert.
+
+**Events**
+
+- The lifecycle's numbers (60 s, 75%, 5 minutes, 30 minutes) are constants, because the spec does not mark them **(tune)**.
+- An event that opens after a move the other way counts only the part beyond the old start. Some real reversals get no alert because of this.
+- After a restart, quiet time counts from the first second. So an event may stay open up to 5 minutes longer.
+- An event that resumes after its end is fading until it makes a new extreme.
+- If its price crosses the start after its last report, the time of that crossing is counted from the restart.
+
+**Scanner and deploy**
+
+- On takeover, open events that cannot go on are closed with `DATA_LOST`. This includes all open events if the last heartbeat is more than 5 minutes old, or if there is none. Events that are over may still reopen within their 30 minutes.
+- Detection starts once 90% of the covered pairs have their past. Below that it goes on trying.
+- The load test with 3,000 pairs of 3,000 different liquid coins is 0.4 s a minute over the limit. This was accepted, because Binance has about 250 liquid coins.
+- The deploy checks that `itwillf-web` has a `DATABASE_URL` before it touches the web app.
+
+**Left for the review after 3 public days**
+
+- The way back from a small spike can be told as a drop: 40 of 1,386 events with a price move.
+- Reversals like that of PNUT, which miss their alert.
 
 ---
 

@@ -168,7 +168,7 @@ A detection counts only if all of these hold **(tune)**:
 
 ### 7.3 Event strength and the two bars
 
-All detections on a coin feed one event. Its strength is the larger of its price and volume scores, plus half the smaller, plus a bonus when a second exchange confirms the same direction. Each window has its own scaling factor so that short windows, which get many more chances, do not dominate **(tune)**. Strength recorded on the event is the highest reached. An event that opens after a move the other way (section 7.4) takes over its starting price, and only the part of a price change beyond that price counts for its strength.
+All detections on a coin feed one event. Its strength is the larger of its price and volume scores, plus half the smaller, plus a bonus when a second exchange confirms the same direction. Each window has its own scaling factor so that short windows, which get many more chances, do not dominate **(tune)**. Volume scores have a factor of their own **(tune)**, applied before the two are combined, because they are on another scale than price scores. Strength recorded on the event is the highest reached. An event that opens after a move the other way (section 7.4) takes over its starting price, and only the part of a price change beyond that price counts for its strength.
 
 | Level | Condition | Where | Target volume |
 | --- | --- | --- | --- |
@@ -268,7 +268,7 @@ The page is public from the first release that has real detections (section 12).
 
 | Table | Purpose | Kept |
 | --- | --- | --- |
-| `event` | latest state of each event, indexed by revision | 1 year |
+| `event` | latest state of each event, indexed by revision; its `memory` column holds what the scanner needs to go on with the event after a restart, and is never published | 1 year; `memory` is cleared an hour after the event ends, or at once if it ends because no scanner can go on with it |
 | `event_revision` | phase and level changes, plus one sample a minute, for update history and tuning | 30 days |
 | `telegram_message` | one row per message: event id and revision (unique together), state, message id | 1 year |
 | `bar_chunk` | price and volume history | 10 s bars 3 days, 1 min bars 30 days |
