@@ -13,15 +13,18 @@ import static com.itwillf.core.event.EndReason.OPPOSITE_MOVE;
 import static com.itwillf.core.event.EndReason.QUIET;
 import static com.itwillf.core.event.Level.ALERT;
 import static com.itwillf.core.event.Level.MOVE;
+import static com.itwillf.core.event.Phase.BUILDING;
 import static com.itwillf.core.event.Phase.FADING;
 import static com.itwillf.core.event.Phase.PEAKING;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.core.TestExchange.Story;
 import com.itwillf.core.detect.Trading;
 import com.itwillf.core.event.Event;
+import com.itwillf.core.event.Phase;
 import com.itwillf.core.market.Instrument;
 import java.time.Duration;
 import java.time.Instant;
@@ -102,8 +105,14 @@ class ScenarioTest {
         // Two thirds of it, on more volume than on the way up.
         trading.move(COIN, 1.05 / 1.15 - 1, 60);
         trading.volume(COIN, 40, 60);
-        exchange.run(UNTIL_OVER);
+        exchange.run(60);
 
+        assertEquals(FADING, exchange.onlyEvent().phase());
+        List<Phase> phases = exchange.reports.stream().map(r -> r.event().phase()).toList();
+        assertFalse(phases.subList(phases.indexOf(FADING), phases.size()).contains(BUILDING),
+                () -> "" + phases);
+
+        exchange.run(UNTIL_OVER);
         assertEquals(List.of(new Story("C7", UP, ALERT, FADING, QUIET)), exchange.stories());
     }
 
@@ -133,7 +142,7 @@ class ScenarioTest {
         late.run(UNTIL_OVER);
 
         // The same trades, so the same events, and no volume is lost.
-        assertEquals(1, late.stories().size());
+        assertEquals(List.of(new Story("C7", UP, ALERT, PEAKING, QUIET)), late.stories());
         assertEquals(exchange.reports, late.reports);
         assertEquals(0, late.bars.lateTrades());
         assertEquals(0, late.unknownSeconds());
@@ -178,11 +187,18 @@ class ScenarioTest {
     void newListingThatJumps() {
         exchange.open();
         Instant listed = now();
-        exchange.list(Trading.pair("NEW", "USDT"), 1, 10 * VOLUME);
-        exchange.run(300);
+        Instrument fresh = Trading.pair("NEW", "USDT");
+        exchange.list(fresh, 1, VOLUME / 2);
+        trading.silent(fresh, 15);
+        exchange.run(15);
+        // It opens with a jump and most of its volume. Only a window from before its first trade
+        // holds both, and such a window does not count.
+        trading.move(fresh, 0.028, 4);
+        trading.volume(fresh, 1_000, 1);
+        exchange.run(400);
         assertEquals(List.of(), exchange.stories());
 
-        pump(exchange, Trading.pair("NEW", "USDT"));
+        pump(exchange, fresh);
         exchange.run(UNTIL_OVER);
 
         assertEquals(List.of(new Story("NEW", UP, ALERT, PEAKING, QUIET)), exchange.stories());
@@ -238,6 +254,10 @@ class ScenarioTest {
         assertEquals(10, after.peakPriceChangePct(), 0.7);
     }
 
+    /**
+     * An order that is only different in another JVM, such as that of Set.copyOf, is not noticed
+     * here. DetectorTest.theOrderInWhichPairsAreFirstSeenChangesNothing covers that.
+     */
     @Test
     void sameInputSameEvents() {
         TestExchange again = new TestExchange();
@@ -250,7 +270,10 @@ class ScenarioTest {
             each.run(UNTIL_OVER);
         }
 
-        assertEquals(4, exchange.stories().size(), () -> "" + exchange.stories());
+        assertEquals(List.of(new Story("C7", UP, ALERT, PEAKING, QUIET),
+                new Story("C40", UP, ALERT, PEAKING, QUIET),
+                new Story("C9", NONE, MOVE, FADING, QUIET),
+                new Story("ETH", DOWN, MOVE, PEAKING, QUIET)), exchange.stories());
         assertEquals(exchange.reports, again.reports);
     }
 
