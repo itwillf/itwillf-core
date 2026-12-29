@@ -1,5 +1,8 @@
 import { ago, exchangeName, marketText, multiple, percent, safeUrl, since } from './format'
-import type { LiveEvent, Venue } from './types'
+import type { Direction, LiveEvent, Venue } from './types'
+
+const ARROWS: Record<Direction, string> = { up: '▲', down: '▼', none: '◆' }
+const COLOURS: Record<Direction, string> = { up: 'rising', down: 'falling', none: '' }
 
 interface Props {
   event: LiveEvent
@@ -9,10 +12,8 @@ interface Props {
 }
 
 export function EventRow({ event: e, serverNow, isNew }: Props) {
-  const change = [
-    e.direction !== 'none' && percent(e.priceChangePct),
-    e.volumeMultiple != null && `volume ${multiple(e.volumeMultiple)} usual`,
-  ].filter(Boolean)
+  const change = e.direction !== 'none' && percent(e.priceChangePct)
+  const volume = e.volumeMultiple != null && `volume ${multiple(e.volumeMultiple)} usual`
   const context = [
     [...new Set(e.venues.map((v) => exchangeName(v.exchange)))].join(', '),
     marketText(e.market),
@@ -24,10 +25,21 @@ export function EventRow({ event: e, serverNow, isNew }: Props) {
     <li className={`row ${e.level}${isNew ? ' new' : ''}`}>
       <div className="title">
         {e.level === 'alert' && <strong className="badge">ALERT</strong>}
-        <h2>{e.headline}</h2>
+        <h2>
+          <span className={`arrow ${COLOURS[e.direction] ?? ''}`} aria-hidden="true">
+            {ARROWS[e.direction] ?? ARROWS.none}
+          </span>
+          {withoutEmoji(e.headline)}
+        </h2>
         <span className="phase">{e.dataInterrupted ? 'data interrupted' : e.phase}</span>
       </div>
-      {change.length > 0 && <p className="change">{change.join(' · ')}</p>}
+      {(change || volume) && (
+        <p className="change">
+          {change && <span className={colourOf(e.priceChangePct)}>{change}</span>}
+          {change && volume && ' · '}
+          {volume}
+        </p>
+      )}
       {context.length > 0 && <p>{context.join(' · ')}</p>}
       {e.listedAt && <p>New listing · trading for {since(e.listedAt, serverNow)}</p>}
       <div className="foot">
@@ -46,6 +58,16 @@ export function EventRow({ event: e, serverNow, isNew }: Props) {
       </div>
     </li>
   )
+}
+
+/** By the change that is shown, which can differ from the direction once a move has turned back. */
+function colourOf(changePct: number): string {
+  return changePct > 0 ? COLOURS.up : changePct < 0 ? COLOURS.down : ''
+}
+
+/** Headlines start with an emoji for Telegram. Its triangles are both red, so the page draws its own. */
+function withoutEmoji(headline: string): string {
+  return headline.replace(/^(?:🔺|🔻|🔹)\s*/u, '')
 }
 
 /** The exchange, with the pair when the event has more than one there. */

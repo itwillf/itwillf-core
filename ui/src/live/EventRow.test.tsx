@@ -52,6 +52,24 @@ test('a volume-only event shows no price change', () => {
   expect(html).not.toContain('%')
 })
 
+test.each([
+  ['up', '🔺 Sharp rise on XYZ', 18, 'rising', '▲', '+18%'],
+  ['down', '🔻 Sharp drop on XYZ', -4.1, 'falling', '▼', '−4.1%'],
+] as const)('a move %s has its own colour and arrow', (direction, headline, priceChangePct, colour, arrow, shown) => {
+  const html = render({ direction, headline, priceChangePct })
+  expect(html).toContain(`<span class="arrow ${colour}" aria-hidden="true">${arrow}</span>${headline.slice(3)}`)
+  expect(html).toContain(`<span class="${colour}">${shown}</span>`)
+  expect(html).not.toMatch(/🔺|🔻/u)
+})
+
+test('a rise that has turned into a loss shows the loss in red', () => {
+  expect(render({ direction: 'up', priceChangePct: -2 })).toContain('<span class="falling">−2%</span>')
+})
+
+test('volume alone is neither green nor red', () => {
+  expect(render({ direction: 'none', headline: '🔹 Unusual volume on XYZ' })).not.toMatch(/rising|falling/)
+})
+
 test('leaves out volume when it is null', () => {
   const html = text(render({ volumeMultiple: null }))
   expect(html).toContain('+18%')

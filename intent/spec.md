@@ -235,12 +235,12 @@ ItWillF                              ● Live
 Watching 2,914 pairs on Binance and Bybit
 
 ┌ ALERT ─────────────────────────────────┐
-│ 🔺 Unusual buying on XYZ      building │
+│ ▲ Unusual buying on XYZ       building │
 │ +18% · volume 12× usual                │
 │ Binance, Bybit · market flat (BTC +0.3%)│
 │ started 4 min ago   Chart Binance Bybit│
 └────────────────────────────────────────┘
-  🔻 Sharp drop on ABC            fading
+  ▼ Sharp drop on ABC             fading
   −4.1% · volume 6× usual
   Bybit · started 11 min ago
 
@@ -248,6 +248,7 @@ Describes unusual activity. Not financial advice.   Telegram · GitHub
 ```
 
 - Newest start first. Updates change a row in place and never reorder the list. Alerts stand out by more than colour.
+- Colours of a trading screen (decided 2026-12-29): always a dark background, green for a rising price, red for a falling one, amber for alerts. Direction is also told by an arrow and a sign.
 - The header shows one of: Live, Reconnecting, or "Scanner delayed, last update 3 min ago". The last appears when the heartbeat is over 30 seconds old, and an exchange that is down is named. An empty list says "Nothing unusual right now" only when the scanner is healthy.
 - Loading order: open the WebSocket and hold its messages, fetch the list, then apply held messages. A higher revision always wins. On reconnect, use backoff and then `sinceRevision`.
 - Works at 360 px width and with a keyboard, respects reduced motion, and becomes usable within 2.5 s on a mid-range phone over 4G.

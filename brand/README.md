@@ -9,4 +9,5 @@
 Colours: cobalt `#1b2cc1` (night `#0b1260`), white, coral `#ff5a3c`.
 Type: Anton for the wordmark, Inter for text.
 
-The page at itwillf.com, in `ui/`, uses these colours and type.
+The page at itwillf.com, in `ui/`, uses this type, but the colours of a trading screen: a dark
+background, green for a rising price, red for a falling one and amber for alerts (Vadym, 2026-12-29).
