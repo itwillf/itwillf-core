@@ -19,4 +19,5 @@ FROM eclipse-temurin:21-jre
 WORKDIR /app
 COPY --from=build /src/web/build/libs/web-*.jar app.jar
 EXPOSE 8080
-ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+# The scanner's address changes with each of its deploys, so names are looked up again after 5 s.
+ENTRYPOINT ["java", "-Dsun.net.inetaddr.ttl=5", "-jar", "/app/app.jar"]

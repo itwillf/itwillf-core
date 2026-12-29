@@ -9,6 +9,7 @@ import com.itwillf.core.detect.DetectionSettings.Window;
 import com.itwillf.scanner.detect.CoinsFile;
 import com.itwillf.scanner.detect.EventPublisher;
 import com.itwillf.scanner.detect.LiveWatch;
+import com.itwillf.scanner.detect.PageFeed;
 import com.itwillf.scanner.detect.Takeover;
 import com.itwillf.scanner.detect.WarmUp;
 import com.itwillf.store.BarStore;
@@ -31,7 +32,8 @@ class MinuteReportTest {
         Clock clock = Clock.systemUTC();
         try (var pool = Database.open("postgresql://me@localhost:1/db", 1);
              var writer = new HistoryWriter(new BarStore(pool), Duration.ofSeconds(1));
-             var publisher = new EventPublisher(new Takeover("binance", new EventStore(pool), clock))) {
+             var publisher = new EventPublisher(new Takeover("binance", new EventStore(pool), clock),
+                     new PageFeed(new EventStore(pool)))) {
             var watch = new LiveWatch(new MarketWatch("binance", SETTINGS, CoinsFile.read(),
                     UUID::randomUUID, publisher::changed));
             var warmUp = new WarmUp("binance", new BarStore(pool), watch, publisher::begin, clock);

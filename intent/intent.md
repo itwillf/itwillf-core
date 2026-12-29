@@ -116,12 +116,12 @@ Build on an existing Java exchange library where it is reliable (e.g. XChange an
 
 ### 7.6 Deployment without downtime
 
-The product is split into two Fly.io apps built from the same codebase, sharing PostgreSQL:
+The product is split into two Fly.io apps built from the same codebase:
 
 - **scanner** (collectors, detection, events, Telegram delivery). Stateful and changes often: new detectors, new exchanges, tuning.
 - **web** (static page, REST API, WebSocket). Stateless and changes rarely.
 
-The scanner writes every new or updated event to PostgreSQL and announces it with `NOTIFY`. The web app `LISTEN`s and pushes it to open pages. Neither app calls the other directly, so either can be deployed while the other keeps running.
+The scanner stores every new or updated event in PostgreSQL and then sends it to the web app over Fly's private network. The web app keeps the latest events in memory, without a database, and pushes them to open pages. Either can be deployed while the other keeps running: the web app goes on showing what it has, and asks for what it missed (changed 2026-12-29; the two first met in the database).
 
 **Web app: always up.** It runs on at least two machines with Fly's rolling deploy strategy and an HTTP health check, so one machine always serves traffic while the other is replaced. The static page itself can additionally be cached by a CDN.
 
@@ -141,7 +141,7 @@ While warming up, the new scanner detects but does not publish. A failed warm-up
 - Java 21 + Spring Boot, in the same repository and build as the scanner, sharing the event model.
 - Spring MVC for the REST API: latest events, and events since a given event id (used for catch-up after a reconnect).
 - Spring's plain WebSocket support with simple JSON messages. No STOMP: the page only listens, so topics and acknowledgements are not needed.
-- PostgreSQL `LISTEN`/`NOTIFY` through the standard PgJDBC driver to receive new and updated events from the scanner.
+- Java's own HTTP client to receive new and updated events from the scanner.
 
 **Page (browser side)**
 - TypeScript + React, built with Vite. Chosen because most contributors already know React, and it keeps later feature requests (filters, charts, coin pages) easy.
@@ -174,6 +174,7 @@ While warming up, the new scanner detects but does not publish. A failed warm-up
 - (2026-12-21) v1 starts with Binance and Bybit spot. OKX, Gate/MEXC and futures come later, possibly as feature requests.
 - (2026-12-21) Hosting: Fly.io in a European region, as two apps from one codebase: a **scanner** app (collectors, detection, events, Telegram) and a **web** app (page, API, WebSocket). The page must never go down when scanner logic changes or an exchange is added.
 - (2026-12-21) Web stack: Spring Boot (MVC + plain WebSocket + Postgres LISTEN/NOTIFY) on the server, TypeScript + React + Vite for the page. See 7.7.
+- (2026-12-29) The scanner sends events to the web app directly, instead of both using the database. Replaces LISTEN/NOTIFY above.
 - (2026-12-22) The web page shows more than Telegram: every unusual move over a quality bar, with the strongest (about 5–15 a day) marked as alerts and also sent to Telegram. This replaces "the same alerts" on both channels.
 - (2026-12-22) The scanner reads every trade on every pair. The build-level design is in [spec.md](spec.md), which wins where the two differ.
 - (2026-12-22) No pairs are excluded, new listings are covered from their first trades, Telegram updates are replies to the previous message, and launch is public with no private trial. These replace the matching defaults in section 9.

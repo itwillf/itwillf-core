@@ -7,11 +7,9 @@ import com.itwillf.core.event.Level;
 import com.itwillf.core.event.Phase;
 import com.itwillf.core.status.ExchangeStatus;
 import com.itwillf.core.status.ScannerStatus;
-import com.itwillf.store.Database;
-import com.itwillf.store.EventStore;
 import com.itwillf.store.testing.EventSamples;
-import com.itwillf.store.testing.TestDatabase;
 import com.itwillf.web.WebApplication;
+import com.itwillf.web.testing.FakeScanner;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
@@ -23,9 +21,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 import java.util.zip.GZIPInputStream;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.SpringApplication;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -38,13 +36,8 @@ class RestApiTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private final HttpClient http = HttpClient.newHttpClient();
-    private String url;
+    private final FakeScanner scanner = new FakeScanner();
     private ConfigurableApplicationContext app;
-
-    @BeforeEach
-    void createDatabase() {
-        url = TestDatabase.freshUrl();
-    }
 
     @AfterEach
     void stop() {
@@ -52,17 +45,15 @@ class RestApiTest {
             app.close();
         }
         http.close();
+        scanner.close();
     }
 
     @Test
     void returnsTheLatestEvents() {
-        try (var pool = Database.open(url, 1)) {
-            var publisher = new EventStore(pool).claim();
-            publisher.publish(List.of(EventSamples.pump(
-                    UUID.randomUUID(), "ÅBC", Level.MOVE, Phase.BUILDING, T0, T0)));
-            publisher.publish(List.of(EventSamples.pump(
-                    UUID.randomUUID(), "XYZ", Level.ALERT, Phase.BUILDING, T0.plusSeconds(1), T0.plusSeconds(1))));
-        }
+        scanner.publish(List.of(EventSamples.pump(
+                UUID.randomUUID(), "ÅBC", Level.MOVE, Phase.BUILDING, T0, T0)));
+        scanner.publish(List.of(EventSamples.pump(
+                UUID.randomUUID(), "XYZ", Level.ALERT, Phase.BUILDING, T0.plusSeconds(1), T0.plusSeconds(1))));
         start();
 
         var response = getOk("/api/events");
@@ -85,12 +76,10 @@ class RestApiTest {
 
     @Test
     void theListArrivesCompressed() throws IOException {
-        try (var pool = Database.open(url, 1)) {
-            new EventStore(pool).claim().publish(java.util.stream.IntStream.range(0, 50)
-                    .mapToObj(i -> EventSamples.pump(
-                            UUID.randomUUID(), "币" + i, Level.MOVE, Phase.BUILDING, T0, T0))
-                    .toList());
-        }
+        scanner.publish(IntStream.range(0, 50)
+                .mapToObj(i -> EventSamples.pump(
+                        UUID.randomUUID(), "币" + i, Level.MOVE, Phase.BUILDING, T0, T0))
+                .toList());
         start();
         String plain = getOk("/api/events").body();
 
@@ -104,12 +93,10 @@ class RestApiTest {
 
     @Test
     void limitDefaultsTo50AndAllows1To50() {
-        try (var pool = Database.open(url, 1)) {
-            new EventStore(pool).claim().publish(java.util.stream.IntStream.range(0, 51)
-                    .mapToObj(i -> EventSamples.pump(
-                            UUID.randomUUID(), "C" + i, Level.MOVE, Phase.BUILDING, T0, T0))
-                    .toList());
-        }
+        scanner.publish(IntStream.range(0, 51)
+                .mapToObj(i -> EventSamples.pump(
+                        UUID.randomUUID(), "C" + i, Level.MOVE, Phase.BUILDING, T0, T0))
+                .toList());
         start();
 
         assertThat(JSON.readTree(getOk("/api/events").body()).get("events")).hasSize(50);
@@ -134,16 +121,14 @@ class RestApiTest {
 
     @Test
     void answers503UntilTheFirstLoad() {
-        TestDatabase.cutOff(url);
-        try {
-            start();
+        scanner.stop();
+        start();
 
-            assertThat(get("/api/events").statusCode()).isEqualTo(503);
-            assertThat(get("/api/events?sinceRevision=0").statusCode()).isEqualTo(503);
-            assertThat(get("/api/status").statusCode()).isEqualTo(503);
-        } finally {
-            TestDatabase.restore(url);
-        }
+        assertThat(get("/api/events").statusCode()).isEqualTo(503);
+        assertThat(get("/api/events?sinceRevision=0").statusCode()).isEqualTo(503);
+        assertThat(get("/api/status").statusCode()).isEqualTo(503);
+
+        scanner.start();
 
         getOk("/api/events");
         getOk("/api/status");
@@ -151,10 +136,8 @@ class RestApiTest {
 
     @Test
     void statusShowsTheScannerRecord() {
-        try (var pool = Database.open(url, 1)) {
-            new EventStore(pool).claim().heartbeat(
-                    new ScannerStatus(T0, 2914, List.of(new ExchangeStatus("binance", false))));
-        }
+        scanner.heartbeat(
+                new ScannerStatus(T0, 2914, List.of(new ExchangeStatus("binance", false))));
         start();
 
         var response = getOk("/api/status");
@@ -169,18 +152,14 @@ class RestApiTest {
     }
 
     @Test
-    void healthIsUpWithTheDatabaseDown() {
-        TestDatabase.cutOff(url);
-        try {
-            start();
+    void healthIsUpWithoutTheScanner() {
+        scanner.stop();
+        start();
 
-            var response = get("/actuator/health");
+        var response = get("/actuator/health");
 
-            assertThat(response.statusCode()).isEqualTo(200);
-            assertThat(response.body()).contains("\"status\":\"UP\"");
-        } finally {
-            TestDatabase.restore(url);
-        }
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).contains("\"status\":\"UP\"");
     }
 
     @Test
@@ -206,7 +185,7 @@ class RestApiTest {
 
     private void start() {
         app = SpringApplication.run(WebApplication.class,
-                "--server.port=0", "--itwillf.database-url=" + url);
+                "--server.port=0", "--itwillf.scanner-url=" + scanner.url());
     }
 
     private HttpResponse<String> getOk(String path) {

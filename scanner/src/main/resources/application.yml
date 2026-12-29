@@ -2,7 +2,7 @@ spring:
   application:
     name: itwillf-scanner
 
-# The scanner has no public HTTP; this port only serves Fly health checks.
+# The scanner has no public HTTP. This port serves Fly's health checks and the web app's feed.
 server:
   port: ${PORT:8081}
 

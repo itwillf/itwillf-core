@@ -3,7 +3,6 @@ package com.itwillf.web;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import com.itwillf.store.testing.TestDatabase;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
@@ -29,7 +28,7 @@ class PageControllerTest {
     static void start() {
         assumeTrue(PageControllerTest.class.getResource("/static/index.html") != null, "built without the UI");
         app = SpringApplication.run(WebApplication.class,
-                "--server.port=0", "--itwillf.database-url=" + TestDatabase.freshUrl());
+                "--server.port=0", "--itwillf.scanner-url=http://localhost:1");
     }
 
     @AfterAll

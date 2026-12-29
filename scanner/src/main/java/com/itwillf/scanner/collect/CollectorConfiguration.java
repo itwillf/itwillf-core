@@ -9,6 +9,8 @@ import com.itwillf.scanner.detect.DetectionProperties;
 import com.itwillf.scanner.detect.EventPublisher;
 import com.itwillf.scanner.detect.Heartbeat;
 import com.itwillf.scanner.detect.LiveWatch;
+import com.itwillf.scanner.detect.PageFeed;
+import com.itwillf.scanner.detect.PageFeedServlet;
 import com.itwillf.scanner.detect.Takeover;
 import com.itwillf.scanner.detect.WarmUp;
 import com.itwillf.store.BarStore;
@@ -23,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Condition;
 import org.springframework.context.annotation.ConditionContext;
@@ -92,8 +95,19 @@ class CollectorConfiguration {
         /** After the writer, so that it closes before it. */
         @Bean
         @DependsOn("historyWriter")
-        EventPublisher eventPublisher(@Qualifier("eventPool") HikariDataSource pool) {
-            return new EventPublisher(new Takeover(BINANCE, new EventStore(pool), Clock.systemUTC()));
+        EventPublisher eventPublisher(@Qualifier("eventPool") HikariDataSource pool, PageFeed feed) {
+            return new EventPublisher(new Takeover(BINANCE, new EventStore(pool), Clock.systemUTC()), feed);
+        }
+
+        @Bean
+        PageFeed pageFeed(@Qualifier("eventPool") HikariDataSource pool) {
+            return new PageFeed(new EventStore(pool));
+        }
+
+        /** For the web machines, over Fly's private network. The scanner has no public address. */
+        @Bean
+        ServletRegistrationBean<PageFeedServlet> pageFeedServlet(PageFeed feed) {
+            return new ServletRegistrationBean<>(new PageFeedServlet(feed), PageFeedServlet.PATH);
         }
 
         @Bean

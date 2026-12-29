@@ -9,7 +9,7 @@ import com.itwillf.core.event.Phase;
 import com.itwillf.core.event.Venue;
 import com.itwillf.core.status.ExchangeStatus;
 import com.itwillf.core.status.ScannerStatus;
-import com.itwillf.store.Publisher;
+import com.itwillf.web.testing.FakeScanner;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
 import java.time.Instant;
@@ -122,15 +122,15 @@ class DemoFeed {
     private record Row(UUID id, Instant startedAt, Instant alertedAt, double peakPct) {
     }
 
-    private final Publisher publisher;
+    private final FakeScanner scanner;
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().name("demo-feed").daemon().factory());
     // Used by the timer's thread only.
     private final Map<String, Row> rows = new HashMap<>();
     private int next;
 
-    DemoFeed(Publisher publisher) {
-        this.publisher = publisher;
+    DemoFeed(FakeScanner scanner) {
+        this.scanner = scanner;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -146,13 +146,13 @@ class DemoFeed {
     private void step() {
         try {
             Instant now = Instant.now();
-            publisher.heartbeat(new ScannerStatus(now, 2914,
+            scanner.heartbeat(new ScannerStatus(now, 2914,
                     List.of(new ExchangeStatus("binance", true), new ExchangeStatus("bybit", true))));
             if (next == STORY.size()) {
                 next = 0;
                 rows.clear(); // the story starts again as new events
             }
-            publisher.publish(List.of(event(STORY.get(next++), now)));
+            scanner.publish(List.of(event(STORY.get(next++), now)));
         } catch (RuntimeException e) {
             // Thrown on, it would end the schedule.
             log.warn("The demo feed could not publish", e);

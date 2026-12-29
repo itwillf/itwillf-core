@@ -6,7 +6,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 
 @ConfigurationProperties("itwillf")
 record LiveProperties(
-        String databaseUrl,
+        String scannerUrl,
         @DefaultValue({"https://itwillf.com", "https://www.itwillf.com", "https://itwillf-web.fly.dev"})
         List<String> allowedOrigins) {
 }

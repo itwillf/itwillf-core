@@ -481,7 +481,7 @@ test('a late answer for a replaced socket does not lift the limit on the new fet
 })
 
 test('a follow-up list still behind the hello is a failed fetch', async () => {
-  // A web machine that cannot read its database answers with what it has.
+  // A web machine that cannot hear the scanner answers with what it has.
   const t = setUp()
   t.socket().receive(hello(10))
   await t.answer(reply(9, [event('a', 9)]))

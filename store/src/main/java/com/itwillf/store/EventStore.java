@@ -1,11 +1,13 @@
 package com.itwillf.store;
 
 import com.itwillf.core.event.TrackedEvent;
+import com.itwillf.core.feed.PageEvent;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -20,6 +22,8 @@ public final class EventStore {
     /** A condition on {@code event}. An event's exchange, the parameter, is that of its venues. */
     static final String OF_EXCHANGE =
             "body -> 'venues' @> jsonb_build_array(jsonb_build_object('exchange', ?::text))";
+
+    private static final String PAGE_COLUMNS = "id, revision, started_at, on_page, body::text";
 
     private final DataSource dataSource;
 
@@ -51,10 +55,10 @@ public final class EventStore {
     }
 
     /** The events shown on the page, newest start first. */
-    public List<StoredEvent> latest(int limit) {
+    public List<PageEvent> latest(int limit) {
         return inTransaction(dataSource, connection -> {
             try (var statement = connection.prepareStatement(
-                    "select id, revision, body::text from event where on_page"
+                    "select " + PAGE_COLUMNS + " from event where on_page"
                             + " order by started_at desc, id limit ?")) {
                 statement.setInt(1, limit);
                 return events(statement);
@@ -66,10 +70,10 @@ public final class EventStore {
      * The events changed after {@code revision}, in their latest state, lowest revision first.
      * Includes events merged away, so that a reader can remove them.
      */
-    public List<StoredEvent> changedAfter(long revision, int limit) {
+    public List<PageEvent> changedAfter(long revision, int limit) {
         return inTransaction(dataSource, connection -> {
             try (var statement = connection.prepareStatement(
-                    "select id, revision, body::text from event where revision > ?"
+                    "select " + PAGE_COLUMNS + " from event where revision > ?"
                             + " order by revision limit ?")) {
                 statement.setLong(1, revision);
                 statement.setInt(2, limit);
@@ -146,12 +150,13 @@ public final class EventStore {
         }
     }
 
-    private static List<StoredEvent> events(PreparedStatement statement) throws SQLException {
+    private static List<PageEvent> events(PreparedStatement statement) throws SQLException {
         try (ResultSet rows = statement.executeQuery()) {
-            var events = new ArrayList<StoredEvent>();
+            var events = new ArrayList<PageEvent>();
             while (rows.next()) {
-                events.add(new StoredEvent(
-                        rows.getObject(1, UUID.class), rows.getLong(2), rows.getString(3)));
+                events.add(new PageEvent(
+                        rows.getObject(1, UUID.class), rows.getLong(2),
+                        rows.getObject(3, OffsetDateTime.class).toInstant(), rows.getBoolean(4), rows.getString(5)));
             }
             return events;
         }

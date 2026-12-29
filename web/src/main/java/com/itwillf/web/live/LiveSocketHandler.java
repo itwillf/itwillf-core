@@ -1,6 +1,6 @@
 package com.itwillf.web.live;
 
-import com.itwillf.store.StoredEvent;
+import com.itwillf.core.feed.PageEvent;
 import jakarta.websocket.Session;
 import java.time.Duration;
 import java.util.Collection;
@@ -83,7 +83,7 @@ class LiveSocketHandler extends TextWebSocketHandler implements EventFeed.Listen
     }
 
     @Override
-    public void event(StoredEvent event) {
+    public void event(PageEvent event) {
         TextMessage message = new TextMessage(LiveMessages.event(event));
         broadcast(() -> message);
     }

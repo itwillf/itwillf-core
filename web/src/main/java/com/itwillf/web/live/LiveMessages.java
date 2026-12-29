@@ -1,11 +1,12 @@
 package com.itwillf.web.live;
 
-import com.itwillf.store.StoredEvent;
+import com.itwillf.core.feed.Changes;
+import com.itwillf.core.feed.PageEvent;
 import java.time.Instant;
 import java.util.stream.Collectors;
 
 /**
- * The JSON sent to the page. Stored bodies are put in as they are, never parsed, so that what a
+ * The JSON sent to the page. The events' bodies are put in as they are, never parsed, so that what a
  * newer scanner writes passes through.
  */
 final class LiveMessages {
@@ -13,9 +14,9 @@ final class LiveMessages {
     private LiveMessages() {
     }
 
-    static String reply(EventsReply reply) {
+    static String reply(Changes reply) {
         return reply.events().stream()
-                .map(StoredEvent::json)
+                .map(PageEvent::json)
                 .collect(Collectors.joining(",",
                         "{\"revision\":" + reply.revision() + ",\"reset\":" + reply.reset() + ",\"events\":[",
                         "]}"));
@@ -25,7 +26,7 @@ final class LiveMessages {
         return "{\"type\":\"hello\",\"revision\":" + revision + ",\"status\":" + statusJson + "}";
     }
 
-    static String event(StoredEvent event) {
+    static String event(PageEvent event) {
         return "{\"type\":\"event\",\"event\":" + event.json() + "}";
     }
 

@@ -53,12 +53,12 @@ Occasional crypto traders usually hear about an unusual move the next day. ItWil
 Binance ─┐                         scanner app
 Bybit  ──┴─ adapters → 1 s bars → detection → events ──┬─→ Telegram
                           │                            │
-                          └── history ──→ PostgreSQL ←─┘
-                                              │ NOTIFY
-                                     web app (2+ machines)
-                                        REST + WebSocket
-                                              │
-                                             page
+                          └── history ──→ PostgreSQL ←─┤
+                                                       │ private network
+                                              web app (2+ machines)
+                                                 REST + WebSocket
+                                                       │
+                                                      page
 ```
 
 ### 5.1 Modules
@@ -67,9 +67,9 @@ Bybit  ──┴─ adapters → 1 s bars → detection → events ──┬─�
 | --- | --- | --- |
 | `core` | Bars, baselines, detectors, event lifecycle, scoring, wording, the exchange adapter interface. Plain Java. | nothing |
 | `adapters` | `binance`, `bybit` | `core` |
-| `store` **(call: new module)** | Flyway migrations, JDBC repositories, LISTEN/NOTIFY, publisher lock. No Spring. | `core` |
+| `store` **(call: new module)** | Flyway migrations, JDBC repositories, publisher lock. No Spring. Used by the scanner only. | `core` |
 | `scanner` | Spring Boot wiring, Telegram, replay and backfill commands | `adapters`, `store`, `core` |
-| `web` | REST, WebSocket, the built page | `store`, `core` |
+| `web` | REST, WebSocket, the built page. No database. | `core` |
 | `ui` | The page | the JSON contract in section 8 |
 
 `core` takes its clock as an input and does no I/O, so live detection, replay and tests run the same code.
@@ -222,7 +222,12 @@ All text comes from templates in one class. A test fails if a template contains 
 - `GET /api/status` returns per-exchange state, pair count and last scanner heartbeat.
 - `/ws` sends JSON: `{"type":"hello","revision":N,"status":{…}}`, then `{"type":"event","event":{…}}` and `{"type":"status","status":{…}}`. The client sends nothing. The server pings every 25 s and drops clients that cannot keep up.
 
-Each web machine remembers the last revision it pushed. A `NOTIFY` only means "look": the machine then reads all rows after that revision. It also looks every 5 seconds and after every database reconnect, so a lost notification only delays an update.
+**The scanner sends the events; the web app has no database** (decided 2026-12-29). Each web machine opens `GET /feed?since=N` on the scanner, over Fly's private network, and the answer does not end: first what changed after revision N, then a line of JSON for each change, and at least one every 10 seconds with the last heartbeat. The web machine opens the connection, so the scanner need not know how many there are.
+
+- The scanner sends an event only once it is stored, so the page never shows one that a restart would lose.
+- A web machine holds the newest 100 events and the last 500 changes in memory, and answers the page from there. While the scanner is away it goes on doing so.
+- When the connection ends, or is silent for 30 seconds, the machine connects again and asks for what it missed. A deploy of the scanner thus costs a pause, not an event.
+- A web machine that starts while no scanner runs has nothing to show and says "Waiting for the scanner".
 
 REST replies may be cached for 1 second. Requests are rate-limited per address. The WebSocket accepts only the site's own origin.
 
@@ -282,14 +287,14 @@ The page is public from the first release that has real detections (section 12).
 Rows are unique by exchange, resolution and start, and inserting twice is harmless. The database is Fly Managed Postgres in `fra`, on the [Developer plan](https://docs.fly.io/postgres): 256 MB of memory, at most 5 GB of storage and 20 connections, with failover and a daily backup. This shapes the design:
 
 - Expected use is about 2–3 GB. A cleanup job deletes the oldest bars first if the database passes 3.5 GB, and never deletes events for space.
-- Connections are budgeted: at most 3 per scanner and 3 per web machine, so two scanners and four web machines fit during a deploy, with 2 left for migrations.
+- Connections are budgeted: at most 3 per scanner. The web app uses none.
 - There is no point-in-time restore. Losing the database could lose up to a day of event history. Bars are backfilled again from the exchanges.
 - The plan pauses only when nothing is connected, which never happens here.
 - Moving to the Basic plan ($38) later changes only the connection settings.
 
 Schema changes must work with both the previous and the new version of each app.
 
-The Developer plan has no connection pooler. If a plan with one is used later, LISTEN, the publisher lock and migrations must use the direct address ([Fly docs](https://docs.fly.io/postgres/client-configuration.md)).
+The Developer plan has no connection pooler. If a plan with one is used later, the publisher lock and migrations must use the direct address ([Fly docs](https://docs.fly.io/postgres/client-configuration.md)).
 
 ## 11. Running it
 
@@ -309,7 +314,7 @@ If a scanner crashes, Fly restarts it and it warms up from history. Alerts pause
 
 ### 11.2 Web
 
-At least two machines, rolling deploys, HTTP health check. Shutdown closes WebSockets cleanly and clients reconnect with random delay. Health does not depend on the scanner. If the database is down, the machine stays up and serves the page with the last list it holds in memory. Set `http_service.concurrency` explicitly, because Fly's default soft limit is 20 connections and every open page holds one.
+At least two machines, rolling deploys, HTTP health check. Shutdown closes WebSockets cleanly and clients reconnect with random delay. Health does not depend on the scanner. If the scanner is away, the machine stays up and serves the page with the last list it holds in memory. Set `http_service.concurrency` explicitly, because Fly's default soft limit is 20 connections and every open page holds one.
 
 ### 11.3 Pipeline
 
@@ -336,7 +341,8 @@ Structured logs, and metrics for trades per second, feed delay, late and lost tr
 - Unit tests in `core` with a fake clock: bars, gaps, scores, both bars, every phase change, wording.
 - Scenario tests from generated trades: single-coin pump; drop; volume without price; single stray print; pump that collapses on high volume (one event, fading); pump that falls through its start (two events); steadily delayed feed (no lost volume); whole market −8% (only BTC and/or ETH events); a disconnect and reconnect (no event); same ticker for two different coins (two events); a new listing that jumps minutes after opening (one event, marked as new); WBTC following BTC (no extra event) and breaking away from it (one event).
 - Adapter contract tests against a local fake server using recorded messages, including disconnect, duplicates, missing ids and non-ASCII symbols. CI never calls a real exchange.
-- `store`, `scanner` and `web` against real PostgreSQL with Testcontainers, including two scanners competing for the lock and a stale one trying to write.
+- `web` against a stand-in for the scanner that sends the same lines.
+- `store` and `scanner` against real PostgreSQL with Testcontainers, including two scanners competing for the lock and a stale one trying to write.
 - A fake Telegram server covering rate limits, timeouts and reply threads.
 - Playwright: a new event appears live; an update changes its row; the page recovers missed updates after a dropped connection; the delayed state appears.
 
@@ -385,3 +391,4 @@ Run a first load test of the bars alone at the end of step 2, so a machine that 
 - New listings are eligible immediately.
 - Telegram updates are replies, never edits.
 - There is no private trial before launch.
+- The scanner sends events to the web app directly. `intent.md` had them meet in PostgreSQL, with `LISTEN`/`NOTIFY`.

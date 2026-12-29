@@ -8,20 +8,15 @@ import com.itwillf.core.event.Level;
 import com.itwillf.core.event.Phase;
 import com.itwillf.core.status.ExchangeStatus;
 import com.itwillf.core.status.ScannerStatus;
-import com.itwillf.store.Database;
-import com.itwillf.store.EventStore;
-import com.itwillf.store.Publisher;
 import com.itwillf.store.testing.EventSamples;
-import com.itwillf.store.testing.TestDatabase;
 import com.itwillf.web.WebApplication;
-import com.zaxxer.hikari.HikariDataSource;
+import com.itwillf.web.testing.FakeScanner;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -33,7 +28,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.SpringApplication;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -53,18 +47,9 @@ class LiveSocketTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private final List<AutoCloseable> open = new ArrayList<>();
-    private String url;
-    private HikariDataSource pool;
-    private Publisher publisher;
+    private final FakeScanner scanner = new FakeScanner();
     private ConfigurableApplicationContext app;
     private int coins;
-
-    @BeforeEach
-    void createDatabase() {
-        url = TestDatabase.freshUrl();
-        pool = Database.open(url, 1);
-        publisher = new EventStore(pool).claim();
-    }
 
     @AfterEach
     void stop() throws Exception {
@@ -74,13 +59,13 @@ class LiveSocketTest {
         if (app != null) {
             app.close();
         }
-        pool.close();
+        scanner.close();
     }
 
     @Test
     void firstMessageIsHelloWithRevisionAndStatus() {
         publish(2);
-        publisher.heartbeat(new ScannerStatus(T0, 2914, List.of(new ExchangeStatus("binance", true))));
+        scanner.heartbeat(new ScannerStatus(T0, 2914, List.of(new ExchangeStatus("binance", true))));
         start();
 
         JsonNode hello = connect().next();
@@ -111,7 +96,7 @@ class LiveSocketTest {
         Client client = connect();
         client.next();
 
-        publisher.heartbeat(new ScannerStatus(T0, 7, List.of()));
+        scanner.heartbeat(new ScannerStatus(T0, 7, List.of()));
 
         JsonNode message = client.next("status", Duration.ofSeconds(8));
         assertThat(message.get("status").get("scanner").get("pairCount").asInt()).isEqualTo(7);
@@ -169,7 +154,7 @@ class LiveSocketTest {
         Socket client = rawClient();
         await().atMost(Duration.ofSeconds(5)).until(() -> handler().connectionCount() == 1);
 
-        sql("begin", "delete from event where revision > 1", "update publisher set revision = 1", "commit");
+        scanner.goBackTo(1);
 
         assertThat(closeCode(client)).isEqualTo(1012);
         awaitNoConnections();
@@ -205,15 +190,11 @@ class LiveSocketTest {
 
     @Test
     void asksClientsToTryLaterBeforeTheFirstLoad() throws IOException {
-        TestDatabase.cutOff(url);
-        try {
-            start(false);
+        scanner.stop();
+        start(false);
 
-            assertThat(closeCode(rawClient())).isEqualTo(1013);
-            awaitNoConnections();
-        } finally {
-            TestDatabase.restore(url);
-        }
+        assertThat(closeCode(rawClient())).isEqualTo(1013);
+        awaitNoConnections();
     }
 
     @Test
@@ -244,7 +225,7 @@ class LiveSocketTest {
         String padding = "X".repeat(2000);
         long received = 0;
         for (int batch = 0; batch < 40 && handler().connectionCount() == 2; batch++) {
-            publisher.publish(IntStream.range(0, 50).mapToObj(i -> EventSamples.pump(
+            scanner.publish(IntStream.range(0, 50).mapToObj(i -> EventSamples.pump(
                     UUID.randomUUID(), padding + coins++, Level.MOVE, Phase.BUILDING, T0, T0)).toList());
             for (int i = 0; i < 50; i++) {
                 assertThat(healthy.next("event", Duration.ofSeconds(5)).get("event").get("revision").asLong())
@@ -290,7 +271,7 @@ class LiveSocketTest {
 
     private void start(boolean awaitLoad) {
         app = SpringApplication.run(WebApplication.class,
-                "--server.port=0", "--itwillf.database-url=" + url);
+                "--server.port=0", "--itwillf.scanner-url=" + scanner.url());
         if (awaitLoad) {
             await().atMost(Duration.ofSeconds(10)).until(app.getBean(EventFeed.class)::loaded);
         }
@@ -371,19 +352,8 @@ class LiveSocketTest {
     }
 
     private void publish(int count) {
-        publisher.publish(IntStream.range(0, count).mapToObj(i -> EventSamples.pump(
+        scanner.publish(IntStream.range(0, count).mapToObj(i -> EventSamples.pump(
                 UUID.randomUUID(), "C" + coins++, Level.MOVE, Phase.BUILDING, T0, T0)).toList());
-    }
-
-    private void sql(String... statements) {
-        try (var connection = Database.connect(url);
-             var statement = connection.createStatement()) {
-            for (String sql : statements) {
-                statement.execute(sql);
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException(e);
-        }
     }
 
     private static final class Client extends TextWebSocketHandler {

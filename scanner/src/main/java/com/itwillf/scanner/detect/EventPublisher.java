@@ -23,7 +23,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Publishes events and heartbeats on a thread of its own. Holds the newest state of each event that
- * changed, so that an outage of the database costs memory for events, not for their changes.
+ * changed, so that an outage of the database costs memory for events, not for their changes. Also
+ * keeps the page feed up to date, from the database, so that the page shows only what is stored.
  */
 public final class EventPublisher implements AutoCloseable {
 
@@ -38,7 +39,11 @@ public final class EventPublisher implements AutoCloseable {
     private static final int MAX_BATCH = 200;
     private static final Duration CLOSE_LIMIT = Duration.ofSeconds(3);
 
+    /** How often a scanner that does not publish looks at what the other one does. */
+    private static final long FOLLOW_MS = 1_000;
+
     private final Takeover takeover;
+    private final PageFeed feed;
     private final long beatMs;
 
     // Used by the publishing thread only.
@@ -46,6 +51,10 @@ public final class EventPublisher implements AutoCloseable {
     private long nextBeatAt = System.nanoTime();
     private final Outage publishing = new Outage("Cannot publish events", "Publishing events again");
     private final Outage beating = new Outage("Cannot send heartbeats", "Sending heartbeats again");
+    private final Outage feeding = new Outage("Cannot read the events for the page", "Reading the events for the page again");
+    /** Whether anything was written that the feed has not read. */
+    private boolean wrote;
+    private long feedReadAt = System.nanoTime() - FOLLOW_MS * 1_000_000;
     /** The events whose newest state was dropped, so that each is logged once. */
     private final Set<UUID> unwritable = new HashSet<>();
 
@@ -57,12 +66,13 @@ public final class EventPublisher implements AutoCloseable {
     private Thread thread;
     private boolean closing;
 
-    public EventPublisher(Takeover takeover) {
-        this(takeover, BEAT_INTERVAL);
+    public EventPublisher(Takeover takeover, PageFeed feed) {
+        this(takeover, feed, BEAT_INTERVAL);
     }
 
-    EventPublisher(Takeover takeover, Duration beatInterval) {
+    EventPublisher(Takeover takeover, PageFeed feed, Duration beatInterval) {
         this.takeover = requireNonNull(takeover, "takeover");
+        this.feed = requireNonNull(feed, "feed");
         beatMs = beatInterval.toMillis();
     }
 
@@ -132,7 +142,8 @@ public final class EventPublisher implements AutoCloseable {
                 // Each on its own: what is wrong with one must not hold up the other.
                 boolean published = attempt(this::publish, publishing);
                 boolean beaten = attempt(this::beatIfDue, beating);
-                Thread.sleep(published && beaten ? INTERVAL_MS : RETRY_MS);
+                boolean fed = attempt(this::feedIfDue, feeding);
+                Thread.sleep(published && beaten && fed ? INTERVAL_MS : RETRY_MS);
             }
         } catch (InterruptedException e) {
             // Closed, and out of time.
@@ -161,6 +172,9 @@ public final class EventPublisher implements AutoCloseable {
                 boolean publishable = takeover.isPublishing() && !waiting.isEmpty();
                 if (closing || publishable) {
                     return publishable;
+                }
+                if (wrote) {
+                    return true; // the feed could not be read
                 }
                 long beatInMs = Math.ceilDiv(nextBeatAt - System.nanoTime(), 1_000_000);
                 if (beatInMs <= 0) {
@@ -213,6 +227,7 @@ public final class EventPublisher implements AutoCloseable {
     private boolean publish(List<TrackedEvent> batch) {
         boolean written = takeover.write(publisher -> publisher.publishTracked(batch));
         if (written) {
+            wrote = true;
             published(batch);
         }
         return written;
@@ -253,16 +268,29 @@ public final class EventPublisher implements AutoCloseable {
         boolean written = false;
         if (takeover.isReplaced()) {
             takeover.takeBackIfSilent(known());
+            nextMs = Math.min(FOLLOW_MS, beatMs);
         } else {
             Optional<ScannerStatus> status = takeover.isPublishing() ? heartbeat.get() : Optional.empty();
             if (status.isPresent()) {
                 written = takeover.write(publisher -> publisher.heartbeat(status.get()));
+                wrote |= written;
             } else {
                 nextMs = Math.min(FIRST_BEAT_MS, beatMs);
             }
         }
         nextBeatAt = System.nanoTime() + nextMs * 1_000_000;
         return written;
+    }
+
+    /** At once after this scanner wrote something, else every second. Returns whether it was read. */
+    private boolean feedIfDue() {
+        if (!wrote && System.nanoTime() - feedReadAt < FOLLOW_MS * 1_000_000) {
+            return false;
+        }
+        feed.read();
+        wrote = false;
+        feedReadAt = System.nanoTime();
+        return true;
     }
 
     /** The events that this scanner goes on with, or has yet to publish the end of. */
