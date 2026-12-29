@@ -1,6 +1,7 @@
 package com.itwillf.scanner.load;
 
 import com.itwillf.adapters.testing.FakeBinance;
+import com.itwillf.core.market.Bar;
 import com.itwillf.core.market.Instrument;
 import com.itwillf.core.market.Side;
 import java.math.BigDecimal;
@@ -27,21 +28,27 @@ public final class LoadSource {
     /** Binance's own interval. */
     private static final Duration PING_INTERVAL = Duration.ofSeconds(20);
 
+    /** More than the scanner asks for. */
+    private static final Duration PAST = Duration.ofDays(3);
+
     private LoadSource() {
     }
 
     public static void main(String[] args) throws InterruptedException {
         Map<String, Integer> options = new HashMap<>(Map.of(
-                "pairs", 3_000, "rate", 5_000, "burst", 20_000, "minutes", 15));
+                "pairs", 3_000, "coins", 1_000, "rate", 5_000, "burst", 20_000, "minutes", 15));
         for (String arg : args) {
             String[] option = arg.replaceFirst("^--", "").split("=", 2);
             if (option.length < 2 || options.replace(option[0], Integer.valueOf(option[1])) == null) {
                 throw new IllegalArgumentException("Unknown option " + arg + "; there are " + options);
             }
         }
-        var market = new Market(options.get("pairs"));
+        var market = new Market(options.get("pairs"), options.get("coins"));
         try (var binance = new FakeBinance(PORT)) {
             binance.pingEvery(PING_INTERVAL);
+            // Recording 5,000 trades a second would cost more CPU than sending them.
+            binance.recordCandles(false);
+            binance.past(System.currentTimeMillis() - PAST.toMillis(), market.past(options.get("rate")));
             binance.list(market.instruments());
             print("Listing " + options.get("pairs") + " pairs on port " + PORT + ", waiting for a scanner");
             awaitSubscriptions(binance, market.instruments());
@@ -95,25 +102,49 @@ public final class LoadSource {
     record Order(String symbol, String price, String quantity, Side takerSide, long id) {
     }
 
-    /** Pairs whose prices move a tick at a time. A tenth of them get 80% of the trades. */
+    /**
+     * Pairs whose prices move a tick at a time. A tenth of them get 80% of the trades. Each coin
+     * trades against several dollar currencies, as on the real exchange. All coins are liquid, and
+     * their number decides how much work the detection has with the market.
+     */
     static final class Market {
 
         private static final double BUSY_SHARE = 0.8;
+        /** As coins.yml has them. */
+        private static final List<String> QUOTES = List.of("USDT", "USDC", "FDUSD", "TUSD");
 
         private final Random random = new Random(1);
         private final List<Pair> pairs = new ArrayList<>();
         private final int busy;
 
-        Market(int count) {
+        Market(int count, int coins) {
+            if (count > coins * QUOTES.size()) {
+                throw new IllegalArgumentException("too few coins for " + count + " pairs");
+            }
             for (int i = 0; i < count; i++) {
-                pairs.add(new Pair("L%04d".formatted(i), random));
+                pairs.add(new Pair("L%04d".formatted(i % coins), QUOTES.get(i / coins), random));
             }
             busy = Math.max(1, count / 10);
         }
 
         Instrument[] instruments() {
-            return pairs.stream().map(pair -> new Instrument("binance", pair.symbol, pair.base, "USDT"))
+            return pairs.stream().map(pair -> new Instrument("binance", pair.symbol, pair.base, pair.quote))
                     .toArray(Instrument[]::new);
+        }
+
+        /**
+         * Candles as this market would have made them at this rate, worked out from the symbol and the
+         * minute alone.
+         */
+        FakeBinance.Past past(int rate) {
+            Map<String, Past> bySymbol = new HashMap<>();
+            for (int i = 0; i < pairs.size(); i++) {
+                double trades = busy == pairs.size() ? rate * 60.0 / busy
+                        : i < busy ? rate * 60 * BUSY_SHARE / busy
+                        : rate * 60 * (1 - BUSY_SHARE) / (pairs.size() - busy);
+                bySymbol.put(pairs.get(i).symbol, pairs.get(i).past(trades));
+            }
+            return (symbol, startMs) -> bySymbol.get(symbol).minute(startMs);
         }
 
         Order next() {
@@ -123,11 +154,27 @@ public final class LoadSource {
         }
     }
 
+    /** The past of one pair. {@code spread} is the usual change in a minute. */
+    private record Past(long seed, double price, double trades, double volume, double spread) {
+
+        Bar minute(long startMs) {
+            long bits = (seed + startMs / 60_000) * 0x9E3779B97F4A7C15L;
+            bits = (bits ^ bits >>> 32) * 0xD6E8FEB86659FD93L;
+            // Two numbers from -1 to 1.
+            double one = (bits >> 32) / (double) (1L << 31);
+            double other = (int) bits / (double) (1L << 31);
+            double at = price * (1 + spread * one);
+            double half = volume * (1 + other / 2) / 2;
+            return new Bar(at, at, at, at, half, half, (int) Math.max(1, trades));
+        }
+    }
+
     private static final class Pair {
 
         private static final int BINANCE_DECIMALS = 8;
 
         final String base;
+        final String quote;
         final String symbol;
         /** Decimals of the tick and of the lot. */
         private final int priceDecimals;
@@ -138,15 +185,23 @@ public final class LoadSource {
         private long bid;
         private long id;
 
-        Pair(String base, Random random) {
+        Pair(String base, String quote, Random random) {
             this.base = base;
-            symbol = base + "USDT";
+            this.quote = quote;
+            symbol = base + quote;
             priceDecimals = random.nextInt(2, 7);
             bid = random.nextLong(500, 50_000);
             double price = bid / Math.pow(10, priceDecimals);
             // The lot is worth about a cent to ten cents, and a middling trade 100 USDT.
             quantityDecimals = Math.clamp((long) Math.ceil(Math.log10(price) + 1), 0, 6);
             usualLots = 100 / price * Math.pow(10, quantityDecimals);
+        }
+
+        Past past(double tradesPerMinute) {
+            double price = bid / Math.pow(10, priceDecimals);
+            // Three trades in ten move the price by a tick. The mean trade is e^(1.5²/2) middling ones.
+            return new Past(symbol.hashCode() * 31L, price, tradesPerMinute,
+                    tradesPerMinute * 100 * Math.exp(1.125), Math.sqrt(0.3 * tradesPerMinute) / bid);
         }
 
         Order next(Random random) {

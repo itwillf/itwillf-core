@@ -2,6 +2,8 @@ package com.itwillf.store;
 
 import com.itwillf.core.event.EndReason;
 import com.itwillf.core.event.Event;
+import com.itwillf.core.event.Phase;
+import com.itwillf.core.event.TrackedEvent;
 import com.itwillf.core.status.ScannerStatus;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -11,9 +13,14 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import javax.sql.DataSource;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Every write of events and of the scanner status. Each one is a single transaction that fails with
@@ -37,28 +44,103 @@ public final class Publisher {
         return number;
     }
 
+    /** An event to store, with its memory as JSON, or null. */
+    private record Change(Event event, String memory) {
+    }
+
     /** Stores the events, giving each the next revision, and returns them with those revisions. */
     public List<Event> publish(List<Event> events) {
-        if (events.isEmpty()) {
+        return store(events.stream().map(event -> new Change(event, null)).toList());
+    }
+
+    /** Like {@link #publish}, and keeps what {@link EventStore#resumable} needs to go on. */
+    public List<Event> publishTracked(List<TrackedEvent> events) {
+        return store(events.stream()
+                .map(tracked -> new Change(tracked.event(), EventJson.write(tracked.memory())))
+                .toList());
+    }
+
+    private List<Event> store(List<Change> changes) {
+        if (changes.isEmpty()) {
             return List.of();
         }
         return EventStore.inTransaction(dataSource, connection -> {
-            long revision = reserveRevisions(connection, events.size());
-            var published = new ArrayList<Event>(events.size());
-            for (Event event : events) {
-                Event numbered = event.withRevision(revision++);
+            long revision = reserveRevisions(connection, changes.size());
+            var published = new ArrayList<Event>(changes.size());
+            for (Change change : changes) {
+                Event numbered = change.event().withRevision(revision++);
                 String body = EventJson.write(numbered);
                 // Decided before the upsert, which overwrites the phase and level compared against.
                 boolean keep = needsHistory(connection, numbered);
-                upsert(connection, numbered, body);
+                upsert(connection, numbered, body, change.memory());
                 if (keep) {
-                    addHistory(connection, numbered, body);
+                    addHistory(connection, numbered.id(), numbered.revision(), numbered.updatedAt(), body);
                 }
                 published.add(numbered);
             }
             notifyListeners(connection);
             return List.copyOf(published);
         });
+    }
+
+    /**
+     * Ends the events of this exchange that are open but not among {@code kept}, because nobody goes
+     * on with them, and forgets their memory. Returns how many. Works on the stored JSON, so that an
+     * event this version cannot read ends too and keeps every other field.
+     */
+    public int endLost(String exchange, Set<UUID> kept, Instant now) {
+        return EventStore.inTransaction(dataSource, connection -> {
+            // First, so that no newer publisher changes them meanwhile.
+            checkCurrent(connection);
+            Map<UUID, ObjectNode> lost = openEvents(connection, exchange);
+            lost.keySet().removeAll(kept);
+            if (lost.isEmpty()) {
+                return 0;
+            }
+            long revision = reserveRevisions(connection, lost.size());
+            for (Map.Entry<UUID, ObjectNode> event : lost.entrySet()) {
+                String body = EventJson.write(event.getValue()
+                        .put("revision", revision)
+                        .put("phase", text(Phase.OVER))
+                        .put("endReason", text(EndReason.DATA_LOST))
+                        .put("endedAt", now.toString())
+                        .put("updatedAt", now.toString())
+                        .put("dataInterrupted", false));
+                end(connection, event.getKey(), revision, now, body);
+                addHistory(connection, event.getKey(), revision, now, body);
+                revision++;
+            }
+            notifyListeners(connection);
+            return lost.size();
+        });
+    }
+
+    private static Map<UUID, ObjectNode> openEvents(Connection connection, String exchange)
+            throws SQLException {
+        try (var statement = connection.prepareStatement("select id, body::text from event"
+                + " where phase <> 'over' and " + EventStore.OF_EXCHANGE + " order by started_at, id")) {
+            statement.setString(1, exchange);
+            try (var rows = statement.executeQuery()) {
+                var events = new LinkedHashMap<UUID, ObjectNode>();
+                while (rows.next()) {
+                    events.put(rows.getObject(1, UUID.class),
+                            (ObjectNode) EventJson.mapper().readTree(rows.getString(2)));
+                }
+                return events;
+            }
+        }
+    }
+
+    private static void end(Connection connection, UUID id, long revision, Instant now, String body)
+            throws SQLException {
+        try (var statement = connection.prepareStatement("update event set revision = ?, phase = 'over',"
+                + " updated_at = ?, body = ?::jsonb, memory = null where id = ?")) {
+            statement.setLong(1, revision);
+            setInstant(statement, 2, now);
+            statement.setString(3, body);
+            statement.setObject(4, id);
+            statement.executeUpdate();
+        }
     }
 
     /** Replaces the scanner status. */
@@ -128,14 +210,16 @@ public final class Publisher {
         }
     }
 
-    private static void upsert(Connection connection, Event event, String body) throws SQLException {
+    private static void upsert(Connection connection, Event event, String body, String memory)
+            throws SQLException {
         try (var statement = connection.prepareStatement("""
-                insert into event (id, revision, coin, level, phase, started_at, updated_at, on_page, body)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                insert into event (id, revision, coin, level, phase, started_at, updated_at, on_page, body, memory)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)
                 on conflict (id) do update set
                   revision = excluded.revision, coin = excluded.coin, level = excluded.level,
                   phase = excluded.phase, started_at = excluded.started_at,
-                  updated_at = excluded.updated_at, on_page = excluded.on_page, body = excluded.body
+                  updated_at = excluded.updated_at, on_page = excluded.on_page, body = excluded.body,
+                  memory = excluded.memory
                 """)) {
             statement.setObject(1, event.id());
             statement.setLong(2, event.revision());
@@ -146,16 +230,18 @@ public final class Publisher {
             setInstant(statement, 7, event.updatedAt());
             statement.setBoolean(8, event.endReason() != EndReason.MERGED);
             statement.setString(9, body);
+            statement.setString(10, memory);
             statement.executeUpdate();
         }
     }
 
-    private static void addHistory(Connection connection, Event event, String body) throws SQLException {
+    private static void addHistory(Connection connection, UUID id, long revision, Instant at, String body)
+            throws SQLException {
         try (var statement = connection.prepareStatement(
                 "insert into event_revision (event_id, revision, at, body) values (?, ?, ?, ?::jsonb)")) {
-            statement.setObject(1, event.id());
-            statement.setLong(2, event.revision());
-            setInstant(statement, 3, event.updatedAt());
+            statement.setObject(1, id);
+            statement.setLong(2, revision);
+            setInstant(statement, 3, at);
             statement.setString(4, body);
             statement.executeUpdate();
         }

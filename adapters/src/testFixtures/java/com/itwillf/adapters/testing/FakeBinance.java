@@ -2,6 +2,7 @@ package com.itwillf.adapters.testing;
 
 import com.itwillf.adapters.binance.BinanceAdapter;
 import com.itwillf.adapters.binance.BinanceSettings;
+import com.itwillf.core.market.Bar;
 import com.itwillf.core.market.ExchangeAdapter;
 import com.itwillf.core.market.Instrument;
 import com.itwillf.core.market.Side;
@@ -13,10 +14,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Queue;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -28,6 +32,7 @@ import org.eclipse.jetty.server.Request;
 import org.eclipse.jetty.server.Response;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
+import org.eclipse.jetty.util.Fields;
 import org.eclipse.jetty.websocket.api.Callback;
 import org.eclipse.jetty.websocket.api.Session;
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeHandler;
@@ -37,7 +42,7 @@ import tools.jackson.core.ObjectReadContext;
 import tools.jackson.core.io.JsonStringEncoder;
 import tools.jackson.core.json.JsonFactory;
 
-/** The pair list and the trade streams of Binance, with failures on demand. */
+/** The pair list, the candles and the trade streams of Binance, with failures on demand. */
 public final class FakeBinance implements FakeExchange {
 
     private static final JsonFactory JSON = new JsonFactory();
@@ -56,6 +61,14 @@ public final class FakeBinance implements FakeExchange {
     private final Queue<ListFailure> listFailures = new ConcurrentLinkedQueue<>();
     private final List<Long> listRequests = new CopyOnWriteArrayList<>();
 
+    /** One-minute candles of the trades sent, by symbol and start. */
+    private final Map<String, NavigableMap<Long, Candle>> candles = new ConcurrentHashMap<>();
+    private final AtomicInteger candleRequests = new AtomicInteger();
+    private volatile boolean holdingCandles;
+    private volatile boolean recording = true;
+    private volatile Past past = (symbol, startMs) -> null;
+    private volatile long pastFromMs = Long.MAX_VALUE;
+
     /** Every connection since the start. */
     private final List<Connection> connections = new CopyOnWriteArrayList<>();
     private final List<Long> attempts = new CopyOnWriteArrayList<>();
@@ -69,7 +82,20 @@ public final class FakeBinance implements FakeExchange {
     private volatile Duration pingInterval = Duration.ofMillis(200);
     private volatile long[] delaysMs = {};
 
+    /** Candles of the time before any trade was sent. */
+    public interface Past {
+
+        /** Null if the pair did not trade in this minute. */
+        Bar minute(String symbol, long startMs);
+    }
+
     private record ListFailure(int status, String retryAfter) {}
+
+    private record Candle(Bar bar, double volume, double buyQuantity) {
+        Candle then(Candle later) {
+            return new Candle(bar.then(later.bar), volume + later.volume, buyQuantity + later.buyQuantity);
+        }
+    }
 
     /** On a free port that only this machine can reach. */
     public FakeBinance() {
@@ -91,8 +117,9 @@ public final class FakeBinance implements FakeExchange {
         });
         streams.setHandler(new Handler.Abstract() {
             @Override
-            public boolean handle(Request request, Response response, org.eclipse.jetty.util.Callback callback) {
-                return serveList(request, response, callback);
+            public boolean handle(Request request, Response response, org.eclipse.jetty.util.Callback callback)
+                    throws Exception {
+                return serveList(request, response, callback) || serveCandles(request, response, callback);
             }
         });
         server.setHandler(new Handler.Wrapper(streams) {
@@ -125,7 +152,9 @@ public final class FakeBinance implements FakeExchange {
         return new BinanceSettings(URI.create("http://localhost:" + port()),
                 URI.create("ws://localhost:" + port()), 400, Duration.ofMillis(200), Duration.ofHours(23),
                 Duration.ofMillis(200), Duration.ofSeconds(2), Duration.ofSeconds(1), Duration.ofSeconds(1),
-                Duration.ofMillis(100), Duration.ofSeconds(1), Duration.ofMillis(20));
+                Duration.ofMillis(100), Duration.ofSeconds(1), Duration.ofMillis(20),
+                // The pair list is read so often here that Binance's limit would stop it.
+                1_000_000);
     }
 
     @Override
@@ -167,6 +196,99 @@ public final class FakeBinance implements FakeExchange {
             response.write(true, ByteBuffer.wrap(pairList), callback);
         }
         return true;
+    }
+
+    // Candles
+
+    @Override
+    public void holdCandles() {
+        holdingCandles = true;
+    }
+
+    @Override
+    public void awaitCandleRequest() {
+        await("request for candles", () -> candleRequests.get() > 0);
+    }
+
+    /** How many requests for candles came, those of {@code firstTradedMs} included. */
+    public int candleRequests() {
+        return candleRequests.get();
+    }
+
+    /**
+     * Serves these candles from {@code fromMs} on, except for minutes in which trades were sent.
+     * They are worked out for each request, so they should cost little.
+     */
+    public void past(long fromMs, Past candles) {
+        past = candles;
+        pastFromMs = Math.ceilDiv(fromMs, 60_000) * 60_000L;
+    }
+
+    /** Whether trades become candles. That costs CPU with thousands of trades a second. */
+    public void recordCandles(boolean record) {
+        recording = record;
+    }
+
+    /** By start, in order. */
+    private Map<Long, Candle> candles(String symbol, long from, long to, int limit) {
+        NavigableMap<Long, Candle> sent = candles.getOrDefault(symbol, new ConcurrentSkipListMap<>());
+        long pastUntil = Math.min(to, System.currentTimeMillis());
+        Map<Long, Candle> found = new TreeMap<>();
+        for (long start = Math.max(Math.ceilDiv(from, 60_000) * 60_000L, pastFromMs);
+                start <= pastUntil && found.size() < limit; start += 60_000) {
+            Bar bar = past.minute(symbol, start);
+            if (bar != null && bar.trades() > 0) {
+                found.put(start, new Candle(bar, (bar.buyVolume() + bar.sellVolume()) / bar.close(),
+                        bar.buyVolume() / bar.close()));
+            }
+        }
+        found.putAll(sent.subMap(from, true, to, true));
+        return found;
+    }
+
+    private boolean serveCandles(Request request, Response response, org.eclipse.jetty.util.Callback callback)
+            throws Exception {
+        if (!Request.getPathInContext(request).equals("/api/v3/klines")) {
+            return false;
+        }
+        candleRequests.incrementAndGet();
+        if (holdingCandles) {
+            return true; // The callback is never completed.
+        }
+        Fields query = Request.extractQueryParameters(request);
+        long from = Long.parseLong(query.getValue("startTime"));
+        String endTime = query.getValue("endTime");
+        long to = endTime == null ? Long.MAX_VALUE : Long.parseLong(endTime);
+        StringBuilder json = new StringBuilder("[");
+        int limit = Integer.parseInt(query.getValue("limit"));
+        candles(query.getValue("symbol"), from, to, limit).entrySet().stream()
+                .limit(limit)
+                .forEach(entry -> appendKline(json.append(json.length() == 1 ? "" : ","),
+                        entry.getKey(), entry.getValue()));
+        response.getHeaders().put("Content-Type", "application/json;charset=UTF-8");
+        response.write(true, ByteBuffer.wrap(json.append(']').toString().getBytes(StandardCharsets.UTF_8)),
+                callback);
+        return true;
+    }
+
+    private static void appendKline(StringBuilder json, long start, Candle candle) {
+        Bar bar = candle.bar();
+        json.append('[').append(start)
+                .append(",\"").append(bar.open()).append("\",\"").append(bar.high())
+                .append("\",\"").append(bar.low()).append("\",\"").append(bar.close())
+                .append("\",\"").append(candle.volume()).append("\",").append(start + 59_999)
+                .append(",\"").append(bar.buyVolume() + bar.sellVolume()).append("\",").append(bar.trades())
+                .append(",\"").append(candle.buyQuantity()).append("\",\"").append(bar.buyVolume())
+                .append("\",\"0\"]");
+    }
+
+    private void record(String symbol, String price, String quantity, Side takerSide, long timeMs) {
+        double at = Double.parseDouble(price);
+        double amount = Double.parseDouble(quantity);
+        boolean buy = takerSide == Side.BUY;
+        Bar bar = new Bar(at, at, at, at, buy ? at * amount : 0.0, buy ? 0.0 : at * amount, 1);
+        candles.computeIfAbsent(symbol, s -> new ConcurrentSkipListMap<>())
+                .merge(timeMs / 60_000 * 60_000, new Candle(bar, amount, buy ? amount : 0.0), Candle::then);
     }
 
     /** Entries as long as the real ones, about 1.5 KB each. */
@@ -223,6 +345,9 @@ public final class FakeBinance implements FakeExchange {
                 + ",\"E\":" + now + ",\"T\":" + now
                 + ",\"m\":" + (takerSide == Side.SELL) + ",\"M\":true}}";
         lastTrades.put(symbol, text);
+        if (recording) {
+            record(symbol, price, quantity, takerSide, now);
+        }
         send(symbol, text);
     }
 

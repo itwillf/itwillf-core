@@ -1,6 +1,7 @@
 package com.itwillf.store;
 
 import com.itwillf.core.event.Event;
+import com.itwillf.core.event.EventMemory;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.cfg.EnumFeature;
@@ -29,5 +30,19 @@ public final class EventJson {
 
     public static Event readEvent(String json) {
         return MAPPER.readValue(json, Event.class);
+    }
+
+    /**
+     * Stricter than for events: a number that is missing fails, since 0 would pass for a time, and
+     * so does a memory without the start price of its lead.
+     */
+    static EventMemory readMemory(String json) {
+        EventMemory memory = MAPPER.readerFor(EventMemory.class)
+                .with(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+                .readValue(json);
+        if (!memory.startPrices().containsKey(memory.leadSymbol())) {
+            throw new IllegalArgumentException("The lead has no start price");
+        }
+        return memory;
     }
 }

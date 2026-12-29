@@ -4,22 +4,31 @@ import static java.util.Objects.requireNonNull;
 
 import com.itwillf.core.market.BarChunk;
 import com.itwillf.core.market.BarRecorder;
+import com.itwillf.core.market.BarSink;
+import com.itwillf.core.market.ClosedSecond;
 import com.itwillf.core.market.ConnectionState;
 import com.itwillf.core.market.Gap;
 import com.itwillf.core.market.Instrument;
 import com.itwillf.core.market.MarketListener;
 import com.itwillf.core.market.SecondBars;
 import com.itwillf.core.market.Trade;
+import com.itwillf.scanner.collect.MarketQueue.AfterLoss;
+import com.itwillf.scanner.collect.MarketQueue.Alive;
+import com.itwillf.scanner.collect.MarketQueue.Connected;
+import com.itwillf.scanner.collect.MarketQueue.Covered;
+import com.itwillf.scanner.collect.MarketQueue.Dropped;
+import com.itwillf.scanner.collect.MarketQueue.GapReported;
+import com.itwillf.scanner.collect.MarketQueue.Loss;
+import com.itwillf.scanner.collect.MarketQueue.Message;
+import com.itwillf.scanner.collect.MarketQueue.Traded;
+import com.itwillf.scanner.collect.MarketQueue.Work;
+import com.itwillf.scanner.detect.Coverage;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -28,13 +37,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Takes the messages of one exchange from the adapter's threads through a bounded queue to the one
- * thread that owns its bars.
- *
- * <p>When the queue is full, trades are lost and everything that says what is known waits. A loss
- * travels with the next message of its connection that fits. Only such a message can close seconds,
- * so the lost trades are marked as missing before their seconds close, and after the coverage that
- * was queued before them.
+ * Takes the messages of one exchange from the adapter's threads through a {@link MarketQueue} to the
+ * one thread that owns its bars, and everything that is made from them.
  */
 final class MarketLoop implements MarketListener, AutoCloseable {
 
@@ -44,7 +48,6 @@ final class MarketLoop implements MarketListener, AutoCloseable {
     private static final long TICK_NANOS = Duration.ofMillis(200).toNanos();
     /** Waking up for every single message would cost more CPU than handling it. */
     private static final long REST_NANOS = Duration.ofMillis(20).toNanos();
-    private static final long PUT_NANOS = Duration.ofMillis(100).toNanos();
     private static final Duration CLOSE_LIMIT = Duration.ofSeconds(3);
     private static final long LOG_INTERVAL_NANOS = Duration.ofMinutes(1).toNanos();
 
@@ -62,48 +65,10 @@ final class MarketLoop implements MarketListener, AutoCloseable {
                   long gaps, long lost, int queueMax) {
     }
 
-    private sealed interface Message {
-        int connection();
-    }
-
-    private record Covered(int connection, Set<Instrument> pairs, long fromMs) implements Message {
-    }
-
-    private record Dropped(int connection, Set<String> symbols) implements Message {
-    }
-
-    private record Traded(int connection, Trade trade, long receivedMs) implements Message {
-    }
-
-    private record Alive(int connection, long receivedMs) implements Message {
-    }
-
-    private record GapReported(int connection, Gap gap) implements Message {
-    }
-
-    /** A message that is the first to fit the queue after a loss on its connection. */
-    private record AfterLoss(int connection, Loss loss, Message message) implements Message {
-    }
-
-    /** The exchange times of lost trades, from the lowest to the highest. */
-    private record Loss(long fromMs, long toMs) {
-
-        /** Goes by the arrival if the trade's own time is one that {@link SecondBars} ignores. */
-        static Loss of(Trade trade, long receivedMs) {
-            long ms = trade.timeMs() - receivedMs > SecondBars.MAX_AHEAD_MS ? receivedMs : trade.timeMs();
-            return new Loss(ms, ms);
-        }
-
-        Loss and(Loss other) {
-            return new Loss(Math.min(fromMs, other.fromMs), Math.max(toMs, other.toMs));
-        }
-    }
-
     private final String exchange;
     private final Clock clock;
-    private final BlockingQueue<Message> queue;
-    /** Losses that no message has carried into the queue yet, by connection. */
-    private final ConcurrentMap<Integer, Loss> losses = new ConcurrentHashMap<>();
+    private final MarketQueue queue;
+    private final Coverage coverage = new Coverage();
 
     private final AtomicLong trades = new AtomicLong();
     private final AtomicInteger peak = new AtomicInteger();
@@ -126,104 +91,96 @@ final class MarketLoop implements MarketListener, AutoCloseable {
     private long errorLoggedAt = System.nanoTime() - LOG_INTERVAL_NANOS;
 
     private Thread thread; // guarded by this
-    private volatile boolean closing;
-    private volatile boolean ended;
 
-    /** {@code done} is called on the loop's thread, so it must not block. */
-    MarketLoop(String exchange, int queueSize, Consumer<BarChunk> done, Clock clock) {
+    /**
+     * {@code watch} and {@code done} are called on the loop's thread, so they must not block.
+     *
+     * @param watch receives every second
+     * @param done  receives every finished minute
+     */
+    MarketLoop(String exchange, int queueSize, BarSink watch, Consumer<BarChunk> done, Clock clock) {
         this.exchange = requireNonNull(exchange, "exchange");
         this.clock = requireNonNull(clock, "clock");
-        queue = new ArrayBlockingQueue<>(queueSize);
+        queue = new MarketQueue(queueSize);
         recorder = new BarRecorder(exchange, done);
-        bars = new SecondBars(exchange, recorder);
+        bars = new SecondBars(exchange, sink(recorder, coverage, watch));
+    }
+
+    private static BarSink sink(BarRecorder recorder, Coverage coverage, BarSink watch) {
+        requireNonNull(watch, "watch");
+        return new BarSink() {
+            @Override
+            public void closed(ClosedSecond second) {
+                coverage.closed(second);
+                try {
+                    recorder.closed(second);
+                } finally {
+                    watch.closed(second);
+                }
+            }
+
+            @Override
+            public void unknown(Instrument pair, long startMs) {
+                recorder.unknown(pair, startMs);
+                watch.unknown(pair, startMs);
+            }
+        };
     }
 
     synchronized void start() {
-        if (thread != null || closing) {
+        if (thread != null || queue.isClosed()) {
             throw new IllegalStateException("already started or closed");
         }
         thread = Thread.ofPlatform().name("market-loop-" + exchange).daemon().start(this::run);
     }
 
-    // The adapter's threads
+    // Other threads
 
     @Override
     public void onCovered(int connection, Set<Instrument> pairs, long fromMs) {
-        put(new Covered(connection, pairs, fromMs));
+        queue.put(new Covered(connection, pairs, fromMs));
     }
 
     @Override
     public void onDropped(int connection, Set<String> symbols) {
-        put(new Dropped(connection, symbols));
+        queue.put(new Dropped(connection, symbols));
     }
 
     @Override
     public void onTrade(int connection, Trade trade, long receivedMs) {
-        if (!closing && !offer(new Traded(connection, trade, receivedMs))) {
+        if (!queue.offer(new Traded(connection, trade, receivedMs))) {
             lost.incrementAndGet();
-            losses.merge(connection, Loss.of(trade, receivedMs), Loss::and);
         }
     }
 
-    /** Skipped if the queue is full: the seconds close a little later then. */
     @Override
     public void onAlive(int connection, long receivedMs) {
-        if (!closing) {
-            offer(new Alive(connection, receivedMs));
-        }
+        queue.offer(new Alive(connection, receivedMs));
     }
 
     @Override
     public void onGap(int connection, Gap gap) {
-        put(new GapReported(connection, gap));
+        queue.put(new GapReported(connection, gap));
     }
 
     /** Changes no bars: what a lost connection means for them comes as a gap. */
     @Override
     public void onConnection(ConnectionState state) {
         log.info("Connection {} to {} is {}", state.connection(), state.exchange(), state.up() ? "up" : "down");
-    }
-
-    private boolean offer(Message message) {
-        Loss loss = losses.get(message.connection());
-        if (!queue.offer(withLoss(message, loss))) {
-            return false;
-        }
-        if (loss != null) {
-            losses.remove(message.connection());
-        }
-        return true;
+        queue.put(new Connected(state));
     }
 
     /**
-     * Waits for room, even if interrupted, as the adapter does when it closes: a gap that is
-     * dropped would leave incomplete seconds known.
+     * Runs the work on the loop's thread, in its turn. Waits for room in the queue as a gap does,
+     * and drops the work once the loop is closed.
      */
-    private void put(Message message) {
-        if (closing) {
-            return;
-        }
-        Loss loss = losses.get(message.connection());
-        Message whole = withLoss(message, loss);
-        boolean interrupted = false;
-        boolean queued = false;
-        while (!queued && !ended) {
-            try {
-                queued = queue.offer(whole, PUT_NANOS, TimeUnit.NANOSECONDS);
-            } catch (InterruptedException e) {
-                interrupted = true;
-            }
-        }
-        if (queued && loss != null) {
-            losses.remove(message.connection());
-        }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-        }
+    void execute(Runnable work) {
+        queue.put(new Work(work));
     }
 
-    private static Message withLoss(Message message, Loss loss) {
-        return loss == null ? message : new AfterLoss(message.connection(), loss, message);
+    /** Which pairs are delivered. Of all messages, those before the ones that wait in the queue. */
+    Coverage coverage() {
+        return coverage;
     }
 
     // The loop's thread
@@ -246,7 +203,7 @@ final class MarketLoop implements MarketListener, AutoCloseable {
                 Message message = queue.poll();
                 if (message != null) {
                     handle(message);
-                } else if (closing) {
+                } else if (queue.isClosed()) {
                     break;
                 } else {
                     try {
@@ -256,10 +213,10 @@ final class MarketLoop implements MarketListener, AutoCloseable {
                     }
                 }
             }
-            losses.forEach((connection, loss) -> safely(null, () -> missing(connection, loss)));
+            queue.lossesLeft().forEach((connection, loss) -> safely(null, () -> missing(connection, loss)));
             safely(null, recorder::flush);
         } finally {
-            ended = true;
+            queue.abandon();
         }
     }
 
@@ -309,6 +266,8 @@ final class MarketLoop implements MarketListener, AutoCloseable {
                 gaps.incrementAndGet();
                 bars.gap(reported.connection(), reported.gap());
             }
+            case Connected connected -> coverage.connected(connected.state());
+            case Work work -> work.work().run();
             case AfterLoss after -> throw new IllegalArgumentException("still wrapped: " + after);
         }
     }
@@ -396,9 +355,9 @@ final class MarketLoop implements MarketListener, AutoCloseable {
      */
     @Override
     public synchronized void close() {
-        closing = true;
+        queue.close();
         if (thread == null) {
-            ended = true;
+            queue.abandon();
             return;
         }
         try {

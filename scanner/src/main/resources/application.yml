@@ -12,9 +12,59 @@ management:
       exposure:
         include: health
 
+logging:
+  level:
+    # Warns of every connection it gives up, which is one a second while the database only answers
+    # reads. The parts that use the database log what fails, once.
+    com.zaxxer.hikari.pool.ProxyConnection: error
+
 # Without DATABASE_URL the scanner runs, but collects nothing.
 itwillf:
   database-url: ${DATABASE_URL:}
   binance:
     rest-url: https://api.binance.com
     stream-url: wss://stream.binance.com:443
+  # Every number of the detection, chosen by replay (docs/tuning) and to be tuned further; core's
+  # DetectionSettings explains them. A missing or unknown key fails the start. One number can be
+  # replaced on the command line:
+  # --itwillf.detection.windows.30.factor=0.8
+  detection:
+    windows: # by seconds
+      10:
+        min-move: 0.01
+        min-move-leader: 0.004
+        price-floor: 0.0015
+        price-floor-leader: 0.0006
+        factor: 0.7
+      30:
+        min-move: 0.015
+        min-move-leader: 0.006
+        price-floor: 0.0025
+        price-floor-leader: 0.001
+        factor: 0.85
+      60:
+        min-move: 0.02
+        min-move-leader: 0.008
+        price-floor: 0.0035
+        price-floor-leader: 0.0014
+        factor: 1.0
+      300:
+        min-move: 0.03
+        min-move-leader: 0.015
+        price-floor: 0.007
+        price-floor-leader: 0.0028
+        factor: 1.2
+    min-day-volume-usd: 250000
+    min-window-volume-usd: 25000
+    min-window-trades: 10
+    min-volume-multiple: 5
+    volume-floor: 0.6
+    volume-factor: 0.65
+    confirm-seconds: 2
+    page-bar: 9
+    alert-bar: 22
+    busy-periods:
+      alerts: 3
+      minutes: 60
+      raise: 0.15
+      always-pass: 2

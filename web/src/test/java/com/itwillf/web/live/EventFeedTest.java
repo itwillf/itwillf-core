@@ -238,6 +238,24 @@ class EventFeedTest {
     }
 
     @Test
+    void doesNotLogWhereTheDatabaseIs(CapturedOutput output) {
+        String nobody = "postgresql://u:p@localhost:1/db";
+        try (var unreachable = Database.open(nobody, 1)) {
+            // First only listening fails, then reading too.
+            feed = new EventFeed(store, () -> new ChangeListener(nobody), SHORT, NEVER);
+            start(feed);
+            await().atMost(Duration.ofSeconds(5)).until(() -> output.getAll().contains("Cannot listen for changes"));
+            feed.stop();
+            feed = new EventFeed(new EventStore(unreachable), () -> new ChangeListener(nobody), SHORT, NEVER);
+            feed.start();
+            await().atMost(Duration.ofSeconds(10))
+                    .until(() -> output.getAll().contains("Cannot follow the database"));
+        }
+
+        assertThat(output.getAll()).doesNotContain("localhost:1 ");
+    }
+
+    @Test
     void sinceAnswersAtOnceWhileTheDatabaseCannotBeRead(CapturedOutput output) {
         publish(3);
         start(SHORT, NEVER);
@@ -344,6 +362,7 @@ class EventFeedTest {
         failure.set(new AssertionError("broken read"));
         await().atMost(Duration.ofSeconds(3))
                 .until(() -> output.getAll().contains("Cannot follow the database"));
+        assertThat(output.getAll()).contains("at com.itwillf.web.live.EventFeedTest.survivesAnErrorWhileReading(");
 
         failure.set(null);
         publish(1);

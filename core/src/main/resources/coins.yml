@@ -1,0 +1,51 @@
+# What a coin is compared with when it moves: intent/spec.md, 5.2. Names are base tickers.
+# A coin that is not here is still watched, as an ordinary coin.
+# Never add a name for its ending: ARB, SHIB and TRB are coins, and so is JUP.
+# From the pairs in Binance's public archive of 2026-12-26.
+
+# Worth 1 USD as a quote currency, and compared with nothing. BFUSD and RWUSD are Binance's own
+# yield-bearing dollars.
+dollars: [USD, USDT, USDC, FDUSD, TUSD, USD1, USDE, USDS, RLUSD, XUSD, U, BFUSD, RWUSD]
+
+# Currencies and stablecoins in them, as a base. Compared with nothing. KGST is the Kyrgyz som.
+fiat: [EUR, EURI, KGST]
+
+# Compared with nothing.
+gold: [PAXG, XAUT]
+
+# Binance's bStocks: tokenized stocks and funds. Compared with each other. Each name was checked
+# against public lists of bStocks. TMFB (3x treasuries) and UVXYB (volatility) are leveraged funds,
+# but what they follow is not listed.
+stocks: [
+  AAOIB, AAPLB, ADBEB, AGPUB, ALABB, AMATB, AMCB, AMDB, AMZNB, ANTB, APPB, ARMB, ARTYB, ASMLB,
+  ASTSB, AVGOB, AXTIB, BABAB, BBB, BEB, BMNRB, BNCB, BOTB, BRKBB, BSPB, BYDB, CBRSB, COHRB,
+  COINB, COSTB, CRCLB, CRDOB, CRMB, CRWDB, CRWVB, CYPHB, DELLB, DJTB, DRAMB, EWJB, EWTB, EWYB,
+  EWZB, EWZSB, FLNCB, FRHCB, FWDIB, GEVB, GIGADEVB, GLWB, GMEB, GOOGLB, GPROB, GSB, HIMSB,
+  HOODB, HPEB, IBMB, IGVB, INTCB, IRENB, IWMB, JPMB, KSTRB, KUAISHOUB, LITEB, LLYB, MDBB,
+  MEITUANB, MELIB, METAB, MINIMAXB, MRNAB, MRVLB, MSFTB, MSTRB, MUB, NBISB, NFLXB, NOKB, NUB,
+  NVDAB, ORCLB, PDDB, PENGB, PLTRB, POPMARTB, PYPLB, QCOMB, QNTB, QQQB, RDDTB, RKLBB, SECZB,
+  SHAZB, SKHYB, SMCIB, SMHB, SNDKB, SOXXB, SPCXB, SPYB, STXB, TENCENTB, TMFB, TSLAB, TSMB,
+  TTWOB, USARB, USDEB, UVXYB, VSTB, WDCB, WENB, XIAOMIB, ZHIPUB, ZHONGJIB, ZMB
+]
+
+# Compared with what they track, times the leverage (1 if not given). Checked on the archive's
+# 5-minute changes of 2026-12-21 to 2026-12-26; the number is the correlation on 2026-12-23, a
+# Wednesday. Where it is low, one of the two trades too rarely to follow within 5 minutes, and the
+# second number is that of 1-hour changes (NVDLB: 30-minute).
+trackers:
+  WBTC: {tracks: BTC}                    # 0.84
+  WBETH: {tracks: ETH}                   # 0.86
+  BNSOL: {tracks: SOL}                   # 0.62, 0.93
+  IBITB: {tracks: BTC}                   # 0.32, 0.80; a fund that holds only bitcoin
+  TQQQB: {tracks: QQQB, leverage: 3}     # 0.87
+  SQQQB: {tracks: QQQB, leverage: -3}    # -0.72
+  SOXLB: {tracks: SOXXB, leverage: 3}    # 0.49, 0.93; SOXXB is the quiet one
+  SOXSB: {tracks: SOXXB, leverage: -3}   # -0.49, -0.92; the same
+  NVDLB: {tracks: NVDAB, leverage: 2}    # 0.63, 0.91; listed that day
+  INTWB: {tracks: INTCB, leverage: 2}    # 0.86
+  MUUB: {tracks: MUB, leverage: 2}       # 0.92
+  MVLLB: {tracks: MRVLB, leverage: 2}    # 0.88
+  SNXXB: {tracks: SNDKB, leverage: 2}    # 0.95
+  KORUB: {tracks: EWYB, leverage: 3}     # 0.84
+  SKUUB: {tracks: SKHYB, leverage: 2}    # 0.77
+  SKDDB: {tracks: SKHYB, leverage: -2}   # -0.87

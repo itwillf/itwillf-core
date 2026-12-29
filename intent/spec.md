@@ -151,7 +151,7 @@ For each pair and window, keep the distribution of price change and of volume ov
 
 Each second, for every pair and window:
 
-- **Price score** = (pair's change − market's change) ÷ the largest of: the pair's normal spread, the spread across all coins right now, and a fixed floor.
+- **Price score** = (pair's change − market's change) ÷ the largest of: the pair's normal spread, the spread across all coins right now, and a fixed floor **(tune)**, which is lower for BTC and ETH.
 - **Volume score** = the same calculation on the logarithm of volume compared with usual.
 
 "Market's change" is the median across liquid coins, or the tracked coin or stock group from section 5.2. The two market terms do the noise control: when everything falls together, no single coin stands out, and in a volatile market the bar rises by itself.
@@ -168,7 +168,7 @@ A detection counts only if all of these hold **(tune)**:
 
 ### 7.3 Event strength and the two bars
 
-All detections on a coin feed one event. Its strength is the larger of its price and volume scores, plus half the smaller, plus a bonus when a second exchange confirms the same direction. Each window has its own scaling factor so that short windows, which get many more chances, do not dominate **(tune)**. Strength recorded on the event is the highest reached.
+All detections on a coin feed one event. Its strength is the larger of its price and volume scores, plus half the smaller, plus a bonus when a second exchange confirms the same direction. Each window has its own scaling factor so that short windows, which get many more chances, do not dominate **(tune)**. Volume scores have a factor of their own **(tune)**, applied before the two are combined, because they are on another scale than price scores. Strength recorded on the event is the highest reached. An event that opens after a move the other way (section 7.4) takes over its starting price, and only the part of a price change beyond that price counts for its strength.
 
 | Level | Condition | Where | Target volume |
 | --- | --- | --- | --- |
@@ -235,12 +235,12 @@ ItWillF                              ● Live
 Watching 2,914 pairs on Binance and Bybit
 
 ┌ ALERT ─────────────────────────────────┐
-│ 🔺 Unusual buying on XYZ      building │
+│ ▲ Unusual buying on XYZ       building │
 │ +18% · volume 12× usual                │
 │ Binance, Bybit · market flat (BTC +0.3%)│
 │ started 4 min ago   Chart Binance Bybit│
 └────────────────────────────────────────┘
-  🔻 Sharp drop on ABC            fading
+  ▼ Sharp drop on ABC             fading
   −4.1% · volume 6× usual
   Bybit · started 11 min ago
 
@@ -248,11 +248,12 @@ Describes unusual activity. Not financial advice.   Telegram · GitHub
 ```
 
 - Newest start first. Updates change a row in place and never reorder the list. Alerts stand out by more than colour.
+- Colours of a trading screen (decided 2026-12-29): always a dark background, green for a rising price, red for a falling one, amber for alerts. Direction is also told by an arrow and a sign.
 - The header shows one of: Live, Reconnecting, or "Scanner delayed, last update 3 min ago". The last appears when the heartbeat is over 30 seconds old, and an exchange that is down is named. An empty list says "Nothing unusual right now" only when the scanner is healthy.
 - Loading order: open the WebSocket and hold its messages, fetch the list, then apply held messages. A higher revision always wins. On reconnect, use backoff and then `sinceRevision`.
 - Works at 360 px width and with a keyboard, respects reduced motion, and becomes usable within 2.5 s on a mid-range phone over 4G.
 
-The page is public from the first release that has real detections (section 12), replacing today's placeholder. Test events never appear on the public site.
+The page is public from the first release that has real detections (section 12). Test events never appear on the public site.
 
 ## 9. Telegram
 
@@ -268,7 +269,7 @@ The page is public from the first release that has real detections (section 12),
 
 | Table | Purpose | Kept |
 | --- | --- | --- |
-| `event` | latest state of each event, indexed by revision | 1 year |
+| `event` | latest state of each event, indexed by revision; its `memory` column holds what the scanner needs to go on with the event after a restart, and is never published | 1 year; `memory` is cleared an hour after the event ends, or at once if it ends because no scanner can go on with it |
 | `event_revision` | phase and level changes, plus one sample a minute, for update history and tuning | 30 days |
 | `telegram_message` | one row per message: event id and revision (unique together), state, message id | 1 year |
 | `bar_chunk` | price and volume history | 10 s bars 3 days, 1 min bars 30 days |
@@ -312,7 +313,7 @@ At least two machines, rolling deploys, HTTP health check. Shutdown closes WebSo
 
 ### 11.3 Pipeline
 
-`deploy.yml` today runs all tests, then deploys the scanner and the web app independently. Once there are migrations, change it to: run all tests; then migrations; then the scanner; then the web app. Each app deploys only when something it is built from changed. Any failure stops the rest. Only one deploy runs at a time.
+`deploy.yml` runs all tests; then migrations; then the scanner; then the web app. Any failure stops the rest. Only one deploy runs at a time. From build step 5, each app deploys only when something it is built from changed.
 
 ### 11.4 Environments and accounts
 
@@ -344,7 +345,7 @@ Structured logs, and metrics for trades per second, feed delay, late and lost tr
 **Launch is public straight away, with no private trial** (decided 2026-12-22). The page goes live with build step 3 and Telegram with step 5. These run first, as part of the build:
 
 1. Load test on the chosen machine size: 3,000 pairs at 5,000 trades a second for an hour, with a one-minute burst of 20,000, and no lost trades, no CPU throttling, and at most half the CPU burst balance used. These rates are assumptions; replace them with twice the measured peak once real traffic is known. Then fix the machine size, within the cost target in section 3.
-2. Backfill 30 days of one-minute candles and choose the first settings by replay, aiming for the targets in section 7.3. Bybit candles carry no buy/sell split, so buyer share stays empty for backfilled data.
+2. Choose the first settings by replaying Binance's public archive of one-second candles, aiming for the targets in section 7.3. Done on 2026-12-28 with 15 days: one to learn what is normal, ten to choose the settings and four to check them; two rules were changed after that check ([result](../docs/tuning/2026-12-step-3.md)). Production backfills only the past 24 hours. Bybit candles carry no buy/sell split, so buyer share stays empty for backfilled data.
 
 The first settings are informed guesses, especially for the 10 s and 30 s windows, so early alert volume may be off. Settings are tuned in public: review them after 3 days, after 14 days (replaying the 10-second history still kept), and whenever a week falls outside the target.
 

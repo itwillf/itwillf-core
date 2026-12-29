@@ -1,9 +1,11 @@
 package com.itwillf.store;
 
+import com.itwillf.core.event.TrackedEvent;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -12,6 +14,12 @@ import javax.sql.DataSource;
 
 /** Events and scanner status in PostgreSQL. Database failures are {@link StoreException}s. */
 public final class EventStore {
+
+    private static final System.Logger LOG = System.getLogger(EventStore.class.getName());
+
+    /** A condition on {@code event}. An event's exchange, the parameter, is that of its venues. */
+    static final String OF_EXCHANGE =
+            "body -> 'venues' @> jsonb_build_array(jsonb_build_object('exchange', ?::text))";
 
     private final DataSource dataSource;
 
@@ -66,6 +74,38 @@ public final class EventStore {
                 statement.setLong(1, revision);
                 statement.setInt(2, limit);
                 return events(statement);
+            }
+        });
+    }
+
+    /**
+     * Events of this exchange that are not over, or ended after {@code endedAfter}, with their
+     * memory, oldest start first. One that cannot be read is left out.
+     */
+    public List<TrackedEvent> resumable(String exchange, Instant endedAfter) {
+        return inTransaction(dataSource, connection -> {
+            try (var statement = connection.prepareStatement("""
+                    select id, body::text, memory::text from event
+                    where memory is not null and %s
+                      and (phase <> 'over' or (body ->> 'endedAt')::timestamptz > ?)
+                    order by started_at, id
+                    """.formatted(OF_EXCHANGE))) {
+                statement.setString(1, exchange);
+                Publisher.setInstant(statement, 2, endedAfter);
+                try (ResultSet rows = statement.executeQuery()) {
+                    var events = new ArrayList<TrackedEvent>();
+                    while (rows.next()) {
+                        try {
+                            events.add(new TrackedEvent(EventJson.readEvent(rows.getString(2)),
+                                    EventJson.readMemory(rows.getString(3))));
+                        } catch (RuntimeException e) {
+                            // Only the kind of failure: its message can quote what was stored.
+                            LOG.log(System.Logger.Level.WARNING, "Cannot go on with event {0}: {1}",
+                                    rows.getObject(1, UUID.class), e.getClass().getSimpleName());
+                        }
+                    }
+                    return events;
+                }
             }
         });
     }

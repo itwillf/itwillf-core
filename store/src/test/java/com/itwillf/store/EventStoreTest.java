@@ -1,8 +1,12 @@
 package com.itwillf.store;
 
+import com.itwillf.core.event.EndReason;
 import com.itwillf.core.event.Event;
+import com.itwillf.core.event.EventMemory;
+import com.itwillf.core.event.Extreme;
 import com.itwillf.core.event.Level;
 import com.itwillf.core.event.Phase;
+import com.itwillf.core.event.TrackedEvent;
 import com.itwillf.core.status.ExchangeStatus;
 import com.itwillf.core.status.ScannerStatus;
 import com.itwillf.store.testing.EventSamples;
@@ -11,10 +15,17 @@ import com.zaxxer.hikari.HikariDataSource;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.text.MessageFormat;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,6 +34,8 @@ import org.postgresql.PGConnection;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -179,7 +192,9 @@ class EventStoreTest {
         store.claim();
 
         assertThrows(StalePublisherException.class, () -> old.publish(List.of(building(A, 0))));
+        assertThrows(StalePublisherException.class, () -> old.publishTracked(List.of(tracked(building(A, 0)))));
         assertThrows(StalePublisherException.class, () -> old.heartbeat(status(0)));
+        assertThrows(StalePublisherException.class, () -> old.endLost("binance", Set.of(), START));
 
         assertEquals(0, store.currentRevision());
         assertEquals(List.of(), store.latest(50));
@@ -272,12 +287,16 @@ class EventStoreTest {
             publisher.heartbeat(status(0));
             assertEquals(1, notifications(listener));
 
+            publisher.publishTracked(List.of(tracked(building(A, 10))));
+            assertEquals(1, notifications(listener));
+
+            assertEquals(List.of(), publisher.publishTracked(List.of()));
             assertEquals(List.of(), publisher.publish(List.of()));
             store.claim();
             assertThrows(StalePublisherException.class,
                     () -> publisher.publish(List.of(building(A, 10))));
             assertEquals(0, notifications(listener));
-            assertEquals(2, store.currentRevision());
+            assertEquals(3, store.currentRevision());
         }
     }
 
@@ -298,6 +317,231 @@ class EventStoreTest {
 
         assertThrows(StoreException.class, () -> store.currentRevision());
         assertThrows(StoreException.class, () -> store.claim());
+    }
+
+    @Test
+    void memoryComesBack() {
+        var publisher = store.claim();
+        var event = EventSamples.pump(A, "\u5e01\u5b89", Level.ALERT, Phase.PEAKING, START, START.plusSeconds(90));
+        var full = new EventMemory("\u5e01\u5b89USDT",
+                Map.of("\u5e01\u5b89USDT", 1.234e-9, "\u5e01\u5b89BTC", 0.1 + 0.2),
+                1.5e-9, 12_345_678.9, 1_000, 2_000, 3_000, Map.of("BTC", 100_000.5, "\u00c9TH", 4_000.0),
+                7.5, 9.25, 4_000, new Extreme(1.5e-9, 5_000, false), new Extreme(1.0e-9, 6_000, true), true);
+        var byPrice = memory("ABCUSDT");
+
+        var published = publisher.publishTracked(List.of(
+                new TrackedEvent(event, full), new TrackedEvent(building(B, 100), byPrice)));
+
+        assertEquals(List.of(1L, 2L), published.stream().map(Event::revision).toList());
+        assertEquals(List.of(new TrackedEvent(published.get(0), full), new TrackedEvent(published.get(1), byPrice)),
+                store.resumable("binance", START));
+    }
+
+    @Test
+    void anUpdateReplacesTheMemory() {
+        var publisher = store.claim();
+        publisher.publishTracked(List.of(tracked(building(A, 0))));
+
+        var published = publisher.publishTracked(List.of(new TrackedEvent(building(A, 10), memory("ABCBTC"))));
+
+        assertEquals(List.of(new TrackedEvent(published.get(0), memory("ABCBTC"))),
+                store.resumable("binance", START));
+    }
+
+    @Test
+    void memoryStaysPrivate() throws SQLException {
+        var publisher = store.claim();
+        publisher.publishTracked(List.of(tracked(building(A, 0))));
+
+        for (var events : List.of(store.latest(50), store.changedAfter(0, 50))) {
+            assertEquals(EventJson.write(building(A, 0).withRevision(1)),
+                    EventJson.write(EventJson.readEvent(events.get(0).json())));
+            assertFalse(events.get(0).json().contains("leadSymbol"), events.get(0).json());
+        }
+        assertEquals("0", query("select count(*) from event_revision where body::text like '%leadSymbol%'"));
+    }
+
+    @Test
+    void endedLongAgoIsNotResumed() {
+        store.claim().publishTracked(List.of(
+                tracked(sample(A, Level.MOVE, Phase.OVER, 0, 10)),
+                tracked(sample(B, Level.MOVE, Phase.OVER, 0, 12))));
+
+        assertEquals(List.of(B), resumableIds("binance", START.plusSeconds(11)));
+        assertEquals(List.of(A, B), resumableIds("binance", START));
+        assertEquals(List.of(), resumableIds("binance", START.plusSeconds(12)));
+    }
+
+    @Test
+    void anOpenEventIsResumedHoweverOld() {
+        store.claim().publishTracked(List.of(tracked(building(A, 0))));
+
+        assertEquals(List.of(A), resumableIds("binance", START.plusSeconds(1_000_000)));
+    }
+
+    @Test
+    void onlyEventsOfTheExchangeAreResumed() {
+        store.claim().publishTracked(List.of(tracked(building(A, 0))));
+
+        assertEquals(List.of(), resumableIds("kraken", START));
+    }
+
+    @Test
+    void anEventWithoutMemoryIsNotResumed() {
+        var publisher = store.claim();
+        publisher.publish(List.of(building(A, 0)));
+        publisher.publishTracked(List.of(tracked(building(B, 0))));
+
+        assertEquals(List.of(B), resumableIds("binance", START));
+    }
+
+    @Test
+    void oneUnreadableMemoryIsSkipped() throws SQLException {
+        var good = EventJson.write(memory("ABCUSDT"));
+        var unreadable = List.of(
+                "[1]",
+                "{}",
+                good.replace("\"peakPrice\":1.2", "\"peakPrice\":\"secret\""),
+                // A number that is missing must not be taken as 0.
+                good.replace("\"pastStartMs\":-1,", ""),
+                // The lead has no start price.
+                good.replace("\"leadSymbol\":\"ABCUSDT\"", "\"leadSymbol\":\"ABCBTC\""));
+        var publisher = store.claim();
+        publisher.publishTracked(List.of(tracked(building(B, 0))));
+        var ids = new ArrayList<UUID>();
+        for (int i = 0; i < unreadable.size(); i++) {
+            assertNotEquals(good, unreadable.get(i));
+            ids.add(new UUID(1, i));
+            publisher.publishTracked(List.of(tracked(building(ids.get(i), 0))));
+            execute("update event set memory = '" + unreadable.get(i) + "' where id = '" + ids.get(i) + "'");
+        }
+
+        var warnings = warningsWhile(() -> assertEquals(List.of(B), resumableIds("binance", START)));
+
+        assertEquals(unreadable.size(), warnings.size(), warnings.toString());
+        for (int i = 0; i < ids.size(); i++) {
+            String id = ids.get(i).toString();
+            assertEquals(1, warnings.stream().filter(line -> line.contains(id)).count(), warnings.toString());
+        }
+        assertFalse(String.join("\n", warnings).contains("{"), warnings.toString());
+        assertFalse(String.join("\n", warnings).contains("secret"), warnings.toString());
+    }
+
+    @Test
+    void anEventThatCannotBeReadIsSkipped() throws SQLException {
+        store.claim().publishTracked(List.of(tracked(building(A, 0)), tracked(building(B, 0))));
+        execute("update event set body = body || '{\"phase\":\"exploding\"}'::jsonb where id = '" + A + "'");
+
+        var warnings = warningsWhile(() -> assertEquals(List.of(B), resumableIds("binance", START)));
+
+        assertEquals(List.of("Cannot go on with event " + A + ": InvalidFormatException"), warnings);
+    }
+
+    @Test
+    void aNewerMemoryWithMoreInItIsRead() throws SQLException {
+        store.claim().publishTracked(List.of(tracked(building(A, 0))));
+        execute("update event set memory = memory || '{\"addedLater\":1}'::jsonb");
+
+        assertEquals(memory("ABCUSDT"), store.resumable("binance", START).get(0).memory());
+    }
+
+    @Test
+    void thePreviousVersionCanStillWrite() throws SQLException {
+        // The statement of version 2 of the scanner, which knows nothing of the memory.
+        execute("""
+                insert into event (id, revision, coin, level, phase, started_at, updated_at, on_page, body)
+                values ('%s', 1, 'ABC', 'move', 'building', now(), now(), true, '{}')
+                on conflict (id) do update set
+                  revision = excluded.revision, coin = excluded.coin, level = excluded.level,
+                  phase = excluded.phase, started_at = excluded.started_at,
+                  updated_at = excluded.updated_at, on_page = excluded.on_page, body = excluded.body
+                """.formatted(A));
+
+        assertEquals("1", query("select count(*) from event where memory is null"));
+    }
+
+    @Test
+    void openEventsThatNobodyGoesOnWithEnd() throws SQLException {
+        UUID unreadable = new UUID(1, 1);
+        UUID newer = new UUID(1, 2);
+        UUID over = new UUID(1, 3);
+        var publisher = store.claim();
+        publisher.publish(List.of(building(A, 0)));
+        publisher.publishTracked(List.of(tracked(building(B, 0)), tracked(building(unreadable, 0)),
+                tracked(building(newer, 0)), tracked(sample(over, Level.MOVE, Phase.OVER, 0, 10))));
+        execute("update event set memory = '{}' where id = '" + unreadable + "'");
+        execute("update event set phase = 'exploding', body = body || '{\"phase\":\"exploding\",\"addedLater\":1}'"
+                + " where id = '" + newer + "'");
+        Instant now = START.plusSeconds(100);
+
+        assertEquals(0, publisher.endLost("kraken", Set.of(), now));
+        assertEquals(3, publisher.endLost("binance", Set.of(B), now));
+        assertEquals(0, publisher.endLost("binance", Set.of(B), now));
+
+        var ended = store.changedAfter(5, 50);
+        assertEquals(Set.of(A, unreadable, newer), Set.copyOf(ids(ended)));
+        assertEquals(List.of(6L, 7L, 8L), ended.stream().map(StoredEvent::revision).toList());
+        for (StoredEvent stored : ended) {
+            Event event = EventJson.readEvent(stored.json());
+            Event before = building(stored.id(), 0);
+            // Every other field is as it was, so the page can read it as before.
+            assertEquals(new Event(before.id(), stored.revision(), before.coin(), before.level(), Phase.OVER,
+                    before.direction(), before.headline(), before.startedAt(), before.detectedAt(),
+                    before.alertedAt(), now, now, EndReason.DATA_LOST, before.priceChangePct(),
+                    before.peakPriceChangePct(), before.volumeMultiple(), before.windowSeconds(),
+                    before.buySharePct(), before.strength(), before.venues(), before.market(),
+                    before.chartUrl(), before.listedAt(), false), event);
+        }
+        // Written as the page expects, except for the order of the fields.
+        assertEquals("over data_lost 2026-12-25T10:01:40Z 2026-12-25T10:01:40Z", query("select concat_ws(' ',"
+                + " body ->> 'phase', body ->> 'endReason', body ->> 'endedAt', body ->> 'updatedAt')"
+                + " from event where id = '" + A + "'"));
+        assertEquals("1", query("select body ->> 'addedLater' from event where id = '" + newer + "'"));
+        assertEquals("3", query("select count(*) from event_revision where body ->> 'endReason' = 'data_lost'"));
+        assertEquals(List.of(B, over), resumableIds("binance", START));
+        assertEquals(5, store.latest(50).size());
+    }
+
+    private List<UUID> resumableIds(String exchange, Instant endedAfter) {
+        return store.resumable(exchange, endedAfter).stream().map(t -> t.event().id()).toList();
+    }
+
+    private static TrackedEvent tracked(Event event) {
+        return new TrackedEvent(event, memory("ABCUSDT"));
+    }
+
+    private static EventMemory memory(String lead) {
+        return new EventMemory(lead, Map.of(lead, 1.0), 1.2, 0, 1_000, 2_000,
+                EventMemory.NOT_INTERRUPTED, Map.of(), 1, 2, EventMemory.NOT_PAST_START, null, null, false);
+    }
+
+    private static List<String> warningsWhile(Runnable work) {
+        var lines = new ArrayList<String>();
+        var handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                lines.add(MessageFormat.format(record.getMessage(), record.getParameters())
+                        + (record.getThrown() == null ? "" : " " + record.getThrown()));
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger logger = Logger.getLogger(EventStore.class.getName());
+        logger.addHandler(handler);
+        logger.setUseParentHandlers(false);
+        try {
+            work.run();
+        } finally {
+            logger.removeHandler(handler);
+            logger.setUseParentHandlers(true);
+        }
+        return lines;
     }
 
     private static Event building(UUID id, int updatedAfter) {

@@ -4,6 +4,9 @@ spring:
 
 server:
   port: ${PORT:8080}
+  compression:
+    enabled: true
+    mime-types: text/html,application/json
 
 management:
   endpoints:
@@ -11,6 +14,6 @@ management:
       exposure:
         include: health
 
-# The live page and its API exist only with itwillf.live=true (ITWILLF_LIVE), which needs a database.
+# Without DATABASE_URL the web app does not start.
 itwillf:
   database-url: ${DATABASE_URL:}

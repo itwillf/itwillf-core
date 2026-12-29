@@ -1,12 +1,10 @@
-/* On top of index.css, which holds the brand colours. */
-
-#live { height: 100%; }
+/* On top of index.css, which holds the colours. Green and red mean only a rising and a falling price,
+   except for the dot of a healthy connection. */
 
 .live > * { width: 100%; max-width: 760px; margin-inline: auto; }
-.live header, .live footer { padding-inline: 16px; }
 .live header { gap: 4px 16px; }
 .live h1 {
-  display: block; margin: 0;
+  margin: 0;
   font: 400 32px/1.2 Anton, Impact, 'Arial Narrow', sans-serif;
 }
 .live header .status { display: flex; align-items: center; gap: 8px; color: var(--ink); }
@@ -14,27 +12,29 @@
   content: ''; flex: none; width: 10px; height: 10px; border-radius: 50%;
   border: 2px solid var(--soft);
 }
-.status.up::before { border-color: var(--ink); background: var(--ink); }
+.status.up::before { border-color: var(--up); background: var(--up); }
 .watching { width: 100%; margin: 0; color: var(--soft); font-size: 14px; }
 
-.live main { justify-content: flex-start; padding-inline: 12px; }
 .live ul { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
 .empty { margin: 48px 0; text-align: center; color: var(--soft); }
 
 .row {
   padding: 12px 14px; border-radius: 12px; overflow-wrap: anywhere;
-  border: 1px solid rgb(255 255 255 / 25%); background: rgb(255 255 255 / 6%);
+  border: 1px solid var(--line); background: var(--card);
 }
-.row.alert { border: 3px solid var(--hot); }
+.row.alert { border: 2px solid var(--alert); }
 .row p { margin: 4px 0 0; }
 .title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .title h2 { flex: 1 1 8em; margin: 0; font-size: 17px; unicode-bidi: isolate; }
 .badge {
-  padding: 0 8px; border-radius: 4px; background: var(--hot); color: #0b1260;
+  padding: 0 8px; border-radius: 4px; background: var(--alert); color: var(--bg);
   font-size: 13px; letter-spacing: 0.06em;
 }
 .phase { margin-left: auto; color: var(--soft); font-size: 14px; }
 .change { font-weight: 600; }
+.rising { color: var(--up); }
+.falling { color: var(--down); }
+.arrow { margin-right: 0.4em; font-size: 0.8em; }
 .foot {
   display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
   gap: 0 16px; margin-top: 4px; color: var(--soft); font-size: 14px;
@@ -54,5 +54,5 @@
   .row.new { animation: arrived 2s ease-out; }
 }
 @keyframes arrived {
-  from { background: rgb(255 90 60 / 30%); }
+  from { background: #38414f; }
 }

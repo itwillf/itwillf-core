@@ -6,7 +6,6 @@ import org.springframework.web.socket.config.annotation.EnableWebSocket;
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
 
 /** {@code /ws}, for the site's own pages only, fed by the event feed. */
-@LiveOnly
 @Configuration(proxyBeanMethods = false)
 @EnableWebSocket
 class LiveSocketConfiguration {

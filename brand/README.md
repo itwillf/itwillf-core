@@ -9,4 +9,5 @@
 Colours: cobalt `#1b2cc1` (night `#0b1260`), white, coral `#ff5a3c`.
 Type: Anton for the wordmark, Inter for text.
 
-The static placeholder page for itwillf.com is in `placeholder/index.html`. It is a single self-contained file and is served until the real web app is deployed.
+The page at itwillf.com, in `ui/`, uses this type, but the colours of a trading screen: a dark
+background, green for a rising price, red for a falling one and amber for alerts (Vadym, 2026-12-29).

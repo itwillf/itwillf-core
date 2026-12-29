@@ -1,6 +1,8 @@
 package com.itwillf.adapters.testing;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.adapters.testing.RecordingListener.Alive;
@@ -10,14 +12,20 @@ import com.itwillf.adapters.testing.RecordingListener.Covered;
 import com.itwillf.adapters.testing.RecordingListener.Dropped;
 import com.itwillf.adapters.testing.RecordingListener.Gapped;
 import com.itwillf.adapters.testing.RecordingListener.Traded;
+import com.itwillf.core.market.Bar;
+import com.itwillf.core.market.Candles;
 import com.itwillf.core.market.ExchangeAdapter;
 import com.itwillf.core.market.Gap;
 import com.itwillf.core.market.Instrument;
 import com.itwillf.core.market.Side;
 import com.itwillf.core.market.Trade;
+import java.io.IOException;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -102,6 +110,16 @@ public abstract class ExchangeAdapterContract {
         assertTrue(calls.get(1) instanceof Traded, calls.toString());
     }
 
+    /** Or nobody could tell a slow connection from one that does not exist. */
+    @Test
+    void aConnectionIsDownBeforeItIsUp() {
+        watch(A);
+        listener.await("connection", () -> listener.calls(Connected.class).size() >= 2);
+
+        assertEquals(new Connected(0, false), listener.calls().getFirst());
+        assertEquals(List.of(new Connected(0, false), new Connected(0, true)), listener.calls(Connected.class));
+    }
+
     @Test
     void handlesNonAsciiSymbols() {
         String symbol = "币安人生USDT";
@@ -150,7 +168,7 @@ public abstract class ExchangeAdapterContract {
 
     /** Pairs A and B were covered on one connection, and A had trade 1. */
     private void assertLostAndFound() {
-        listener.await("connection up again", () -> listener.calls(Connected.class).size() >= 3);
+        listener.await("connection up again", () -> listener.calls(Connected.class).size() >= 4);
         trade(A, 9);
         listener.awaitTrade(A, 9);
 
@@ -178,7 +196,7 @@ public abstract class ExchangeAdapterContract {
     private long lastReceivedBefore(Call end) {
         long receivedMs = 0;
         for (Call call : listener.calls(Call.class)) {
-            if (call.equals(end)) {
+            if (call == end) { // An equal one came at the start.
                 break;
             } else if (call instanceof Alive alive) {
                 receivedMs = alive.receivedMs();
@@ -200,7 +218,7 @@ public abstract class ExchangeAdapterContract {
         listener.awaitTrade(A, 1);
         listener.awaitTrade(B, 1);
 
-        assertEquals(List.of(new Connected(0, true)), listener.calls(Connected.class));
+        assertEquals(List.of(new Connected(0, false), new Connected(0, true)), listener.calls(Connected.class));
         assertEquals(List.of(), listener.calls(Gapped.class));
         assertEquals(2, listener.calls(Covered.class).size(), "A was covered once");
     }
@@ -218,6 +236,45 @@ public abstract class ExchangeAdapterContract {
         assertEquals(List.of(new Dropped(0, Set.of(B))), listener.calls(Dropped.class));
         assertEquals(List.of(), listener.ids(B));
         assertEquals(List.of(), listener.calls(Gapped.class));
+    }
+
+    @Test
+    void candlesMatchTheTradesOfTheMinute() throws Exception {
+        exchange.list(pair(A));
+        long fromMs = System.currentTimeMillis() / 60_000 * 60_000;
+        exchange.trade(A, 2.0, 3.0, Side.BUY, 1);
+        exchange.trade(A, 2.5, 4.0, Side.SELL, 2);
+        exchange.trade(A, 1.5, 2.0, Side.BUY, 3);
+        long toMs = System.currentTimeMillis() / 60_000 * 60_000 + 60_000;
+
+        Candles candles = adapter.candles(pair(A), fromMs, toMs);
+
+        assertEquals(pair(A), candles.pair());
+        assertTrue(candles.minutes().keySet().stream()
+                .allMatch(start -> start % 60_000 == 0 && start >= fromMs && start < toMs), candles.toString());
+        // The trades may fall on both sides of a full minute.
+        assertEquals(new Bar(2.0, 2.5, 1.5, 1.5, 9.0, 10.0, 3),
+                candles.minutes().values().stream().reduce(Bar.NONE, Bar::then));
+        assertEquals(OptionalLong.of(candles.minutes().firstKey()), adapter.firstTradedMs(pair(A)));
+        assertEquals(Map.of(), adapter.candles(pair(A), fromMs - 60_000, fromMs).minutes());
+        assertEquals(OptionalLong.empty(), adapter.firstTradedMs(pair(B)));
+    }
+
+    @Test
+    void closeBreaksOffACandleRequest() throws Exception {
+        exchange.holdCandles();
+        AtomicReference<Throwable> thrown = new AtomicReference<>();
+        Thread asking = new Thread(() -> thrown.set(assertThrows(Throwable.class,
+                () -> adapter.candles(pair(A), 0, 60_000))));
+        asking.start();
+        exchange.awaitCandleRequest();
+
+        adapter.close();
+        asking.join(5_000);
+
+        assertFalse(asking.isAlive());
+        assertTrue(thrown.get() instanceof IOException || thrown.get() instanceof InterruptedException,
+                String.valueOf(thrown.get()));
     }
 
     @Test

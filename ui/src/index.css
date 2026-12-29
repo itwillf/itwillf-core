@@ -1,13 +1,17 @@
 :root {
-  color-scheme: light dark;
-  --bg: light-dark(#1b2cc1, #0b1260);
-  --ink: #fff;
-  --soft: light-dark(#c9cffb, #9aa3e6);
-  --hot: #ff5a3c;
+  color-scheme: dark;
+  --bg: #0c0f14;
+  --card: #151a21;
+  --line: #2a313c;
+  --ink: #e9ecf1;
+  --soft: #97a1b0;
+  --up: #16c784;
+  --down: #ff5565;
+  --alert: #f5b83d;
 }
 
 * { box-sizing: border-box; min-width: 0; }
-html, body, #root { height: 100%; }
+html, body, #live { height: 100%; }
 
 body {
   margin: 0;
@@ -23,53 +27,8 @@ a { color: inherit; }
 
 header, footer {
   display: flex; justify-content: space-between; align-items: center;
-  gap: 16px; flex-wrap: wrap; padding: 20px max(5vw, 16px);
+  gap: 16px; flex-wrap: wrap; padding: 20px 16px;
 }
-header b { font-weight: 600; }
 header span, footer { color: var(--soft); font-size: 14px; }
 
-main {
-  flex: 1; display: flex; flex-direction: column; justify-content: center;
-  padding: 0 max(4vw, 12px);
-}
-
-.mark { position: relative; margin: 0 auto; width: 100%; max-width: 1400px; }
-
-h1 {
-  margin: 0; display: flex; justify-content: space-between;
-  font: 400 clamp(88px, 23vw, 340px)/1 Anton, Impact, 'Arial Narrow', sans-serif;
-}
-h1 i { font-style: normal; display: block; will-change: transform; }
-
-.mark svg {
-  position: absolute; inset: 0; width: 100%; height: 100%;
-  overflow: visible; pointer-events: none;
-}
-.mark polyline {
-  fill: none; stroke: var(--hot); stroke-width: clamp(5px, 1vw, 12px);
-  stroke-linecap: round; stroke-linejoin: round;
-}
-.mark circle { fill: var(--hot); }
-
-.under {
-  max-width: 1400px; width: 100%; margin: clamp(20px, 4vw, 48px) auto 0;
-  display: flex; justify-content: space-between; align-items: end;
-  gap: 20px 40px; flex-wrap: wrap;
-}
-
-blockquote { margin: 0; font: 400 clamp(30px, 4.4vw, 52px)/1.05 Anton, Impact, sans-serif; }
-blockquote cite {
-  display: block; margin-top: 10px; font: 15px/1.5 Inter, system-ui, sans-serif;
-  font-style: normal; color: var(--soft);
-}
-
-.note { max-width: 30em; font-size: 17px; }
-.note p { margin: 0 0 14px; }
-
-.btn {
-  display: inline-flex; align-items: center; min-height: 44px; padding: 0 20px;
-  border-radius: 999px; background: #fff; color: #0b1260;
-  font-weight: 600; text-decoration: none;
-}
-.btn:hover { background: var(--hot); color: #fff; }
-.btn:focus-visible { outline: 3px solid var(--hot); outline-offset: 3px; }
+main { flex: 1; display: flex; flex-direction: column; padding: 0 12px; }

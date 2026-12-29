@@ -20,6 +20,8 @@ const SILENCE_LIMIT_MS = 30_000
 const FETCH_LIMIT_MS = 10_000
 const RETRY_BASE_MS = 1_000
 const RETRY_CAP_MS = 30_000
+/** After this long without the server, the list is fetched anew instead of what has changed. */
+const RELOAD_AFTER_MS = 5 * 60_000
 
 /**
  * Keeps the page's state current: opens the socket, fetches the list once greeted, applies the
@@ -30,7 +32,7 @@ export class LiveConnection {
   private readonly onChange: (state: LiveState, connected: boolean) => void
 
   private state = emptyState
-  private listApplied = false // ever, on any socket
+  private currentAt = -Infinity // when the state was last known to be current; by the clock, which runs on in a sleep
   private failures = 0 // since a list was last applied
 
   // The current socket's; all reset when it is dropped.
@@ -99,6 +101,14 @@ export class LiveConnection {
   }
 
   private receive(socket: WebSocket, data: unknown): void {
+    if (this.synced) {
+      if (this.isOutdated()) {
+        // The computer slept. The server has given this socket up, and what it still delivers is old.
+        this.fail()
+        return
+      }
+      this.currentAt = Date.now()
+    }
     this.expectMessage()
     const message = parseMessage(data)
     switch (message?.type) {
@@ -123,20 +133,31 @@ export class LiveConnection {
     }
   }
 
+  private isOutdated(): boolean {
+    return Date.now() - this.currentAt > RELOAD_AFTER_MS
+  }
+
   private async load(socket: WebSocket, helloRevision: number): Promise<void> {
     try {
-      let reply = await this.fetchList()
+      const anew = this.isOutdated()
+      // Before the fetch, because the computer may sleep while it waits for the answer.
+      const askedAt = Date.now()
+      let reply = await this.fetchList(anew ? 'limit=50' : this.changes())
       if (socket !== this.socket) {
         return
       }
-      let state = applyReply(this.state, reply)
-      this.listApplied = true
+      // A list fetched anew replaces the rows: after a long time the database may have been
+      // restored and its revision have passed the page's again, which no reply would tell.
+      let state = applyReply(this.state, anew ? { ...reply, reset: true } : reply)
+      if (anew) {
+        this.currentAt = askedAt
+      }
       // The list may come from a web machine other than the one holding the socket. One that is
       // behind leaves a gap the socket will not fill; one that has not yet noticed a restored
       // database is ahead of it. Ask once more.
       if (!reply.reset && reply.revision !== helloRevision) {
         this.state = state
-        reply = await this.fetchList()
+        reply = await this.fetchList(this.changes())
         if (socket !== this.socket) {
           return
         }
@@ -151,6 +172,7 @@ export class LiveConnection {
       this.state = this.held.reduce(applyEvent, state)
       this.held = []
       this.synced = true
+      this.currentAt = askedAt
       this.failures = 0
       this.changed()
     } catch {
@@ -160,8 +182,11 @@ export class LiveConnection {
     }
   }
 
-  private async fetchList(): Promise<EventsReply> {
-    const query = this.listApplied ? `sinceRevision=${this.state.revision}` : 'limit=50'
+  private changes(): string {
+    return `sinceRevision=${this.state.revision}`
+  }
+
+  private async fetchList(query: string): Promise<EventsReply> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const tooSlow = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error('The list took too long')), FETCH_LIMIT_MS)

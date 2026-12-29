@@ -14,7 +14,6 @@ public class DevWebApplication {
 
     public static void main(String[] args) {
         String[] settings = {
-                "--itwillf.live=true",
                 "--itwillf.database-url=" + TestDatabase.freshUrl(),
                 // The page as served here, and under `npm run dev`.
                 "--itwillf.allowed-origins=http://localhost:8080,http://localhost:5173"

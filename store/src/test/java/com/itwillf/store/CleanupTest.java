@@ -1,7 +1,9 @@
 package com.itwillf.store;
 
+import com.itwillf.core.event.EventMemory;
 import com.itwillf.core.event.Level;
 import com.itwillf.core.event.Phase;
+import com.itwillf.core.event.TrackedEvent;
 import com.itwillf.store.testing.EventSamples;
 import com.itwillf.store.testing.TestDatabase;
 import com.zaxxer.hikari.HikariDataSource;
@@ -11,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -18,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CleanupTest {
@@ -93,17 +97,62 @@ class CleanupTest {
     }
 
     @Test
+    void forgetsOldMemory() throws SQLException {
+        var publisher = new EventStore(pool).claim();
+        publisher.publishTracked(List.of(
+                tracked(1, Phase.OVER, Duration.ofMinutes(61)),
+                tracked(2, Phase.OVER, Duration.ofMinutes(59)),
+                tracked(3, Phase.BUILDING, Duration.ofMinutes(61))));
+        String revisions = "select string_agg(coin || ':' || revision, ' ' order by coin) from event";
+
+        var result = new Cleanup(pool).run(NOW);
+
+        assertEquals(new Cleanup.Result(0, 0, 0), result);
+        assertEquals("2 3", query("select string_agg(coin, ' ' order by coin) from event where memory is not null"));
+        assertEquals("1:1 2:2 3:3", query(revisions));
+    }
+
+    /** It is the least important, and the space may be running out. */
+    @Test
+    void deletesEverythingEvenIfTheMemoryCannotBeForgotten() throws SQLException {
+        new EventStore(pool).claim().publishTracked(List.of(tracked(1, Phase.OVER, Duration.ofDays(31))));
+        addBars(10, Duration.ofHours(73), 10);
+        addBars(10, Duration.ofHours(1), 10);
+        execute("create function refuse() returns trigger language plpgsql as"
+                + " $$ begin raise exception 'made up'; end $$");
+        execute("create trigger refuse before update on event execute function refuse()");
+
+        assertThrows(StoreException.class, () -> new Cleanup(pool, 1).run(NOW));
+
+        assertEquals("0", query("select count(*) from event_revision"));
+        assertEquals("0", query("select count(*) from bar_chunk"));
+    }
+
+    @Test
+    void forgetsMemoryInBatchesThatEachCommit() throws SQLException {
+        logBatches("update", "event");
+        execute("insert into event (id, revision, coin, level, phase, started_at, updated_at, on_page, body, memory)"
+                + " select gen_random_uuid(), n, 'X', 'move', 'over', at, at, true,"
+                + " jsonb_build_object('endedAt', at), '{}'"
+                + " from generate_series(1, 2100) n, (select timestamptz '" + NOW + "' - interval '2 hours' as at) t");
+
+        new Cleanup(pool).run(NOW);
+
+        assertEquals("1000 1000 100", batches("event"));
+        assertEquals("0", query("select count(*) from event where memory is not null"));
+    }
+
+    private static TrackedEvent tracked(int number, Phase phase, Duration ago) {
+        Instant at = NOW.minus(ago);
+        return new TrackedEvent(
+                EventSamples.pump(new UUID(0, number), String.valueOf(number), Level.MOVE, phase, at, at),
+                new EventMemory("ABCUSDT", Map.of("ABCUSDT", 1.0), 1.2, 0, 1_000, 2_000,
+                        EventMemory.NOT_INTERRUPTED, Map.of(), 1, 2, EventMemory.NOT_PAST_START, null, null, false));
+    }
+
+    @Test
     void deletesInBatchesThatEachCommit() throws SQLException {
-        execute("create table batch (tx xid8 default pg_current_xact_id(), source text, deleted int)");
-        execute("""
-                create function log_batch() returns trigger language plpgsql as $$ begin
-                  insert into batch (source, deleted) select tg_table_name, count(*) from gone;
-                  return null;
-                end $$""");
-        for (String table : List.of("bar_chunk", "event_revision", "event")) {
-            execute("create trigger log_batch after delete on " + table
-                    + " referencing old table as gone for each statement execute function log_batch()");
-        }
+        logBatches("delete", "bar_chunk", "event_revision", "event");
         publish(1, 1);
         String event = query("select id from event");
         execute("insert into event_revision select '" + event + "', n + 1000, timestamptz '" + NOW
@@ -126,10 +175,24 @@ class CleanupTest {
         assertEquals("200 200 50", batches("bar_chunk"));
     }
 
-    /** How many rows each transaction deleted. Those that deleted none are left out. */
+    /** From now on, for {@link #batches}. */
+    private void logBatches(String operation, String... tables) throws SQLException {
+        execute("create table batch (tx xid8 default pg_current_xact_id(), source text, changed int)");
+        execute("""
+                create function log_batch() returns trigger language plpgsql as $$ begin
+                  insert into batch (source, changed) select tg_table_name, count(*) from before;
+                  return null;
+                end $$""");
+        for (String table : tables) {
+            execute("create trigger log_batch after " + operation + " on " + table
+                    + " referencing old table as before for each statement execute function log_batch()");
+        }
+    }
+
+    /** How many rows each transaction changed. Those that changed none are left out. */
     private String batches(String table) throws SQLException {
-        return query("select string_agg(deleted::text, ' ' order by tx) from (select tx, sum(deleted) as deleted"
-                + " from batch where source = '" + table + "' and deleted > 0 group by tx) b");
+        return query("select string_agg(changed::text, ' ' order by tx) from (select tx, sum(changed) as changed"
+                + " from batch where source = '" + table + "' and changed > 0 group by tx) b");
     }
 
     private void execute(String sql) throws SQLException {

@@ -33,15 +33,33 @@ public final class TestDatabase {
         String name = name(url);
         asAdmin(statement -> {
             statement.execute("alter database " + name + " allow_connections false");
-            // The timeout makes each call wait until that connection is really gone.
-            statement.execute("select pg_terminate_backend(pid, 5000) from pg_stat_activity"
-                    + " where datname = '" + name + "'");
+            endConnections(statement, name);
         });
     }
 
     /** Undoes {@link #cutOff}. */
     public static void restore(String url) {
         asAdmin(statement -> statement.execute("alter database " + name(url) + " allow_connections true"));
+    }
+
+    /**
+     * Whether this database only answers reads, as a server does that is no longer the primary. Applies
+     * to new connections. Ends the open ones only when it becomes read-only.
+     */
+    public static void readOnly(String url, boolean readOnly) {
+        String name = name(url);
+        asAdmin(statement -> {
+            statement.execute("alter database " + name + " set default_transaction_read_only = " + readOnly);
+            if (readOnly) {
+                endConnections(statement, name);
+            }
+        });
+    }
+
+    private static void endConnections(Statement statement, String name) throws SQLException {
+        // The timeout makes each call wait until that connection is really gone.
+        statement.execute("select pg_terminate_backend(pid, 5000) from pg_stat_activity"
+                + " where datname = '" + name + "'");
     }
 
     private static String name(String url) {

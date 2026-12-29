@@ -136,6 +136,9 @@ final class BinanceSlot implements BinanceSocket.Owner {
 
     private void update() {
         updating.set(false);
+        if (up == null) {
+            report(false); // So that the listener knows of it while it connects.
+        }
         Map<String, Instrument> listed = new LinkedHashMap<>();
         wanted.forEach(instrument -> listed.put(instrument.symbol(), instrument));
         List<String> gone = new ArrayList<>();

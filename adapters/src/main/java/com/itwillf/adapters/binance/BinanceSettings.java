@@ -18,14 +18,16 @@ import java.time.Duration;
  * @param backoffMin      average delay before the first new attempt; it doubles with each failure
  * @param backoffMax      longest average delay, and how long a connection must last to start over
  * @param messageInterval least time between two messages sent on a connection
+ * @param weightPerMinute most request weight the REST API is asked for in a minute
  */
 public record BinanceSettings(URI rest, URI stream, int pairsPerConnection, Duration refresh,
         Duration rotateAfter, Duration overlap, Duration silence, Duration quiet, Duration answer,
-        Duration backoffMin, Duration backoffMax, Duration messageInterval) {
+        Duration backoffMin, Duration backoffMax, Duration messageInterval, int weightPerMinute) {
 
     public static BinanceSettings defaults(URI rest, URI stream) {
         return new BinanceSettings(rest, stream, 400, Duration.ofSeconds(60), Duration.ofHours(23),
                 Duration.ofSeconds(5), Duration.ofSeconds(45), Duration.ofSeconds(5), Duration.ofSeconds(10),
-                Duration.ofSeconds(1), Duration.ofSeconds(60), Duration.ofMillis(300));
+                Duration.ofSeconds(1), Duration.ofSeconds(60), Duration.ofMillis(300),
+                3_000); // Half of Binance's limit of 6,000.
     }
 }

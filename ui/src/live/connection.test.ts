@@ -126,6 +126,120 @@ test('reconnects with sinceRevision set to the last applied revision', async () 
   expect(t.fetches[1].query).toBe('sinceRevision=7')
 })
 
+/** Waits with nothing but sockets that stay silent, then greets the page on the next good one. */
+async function greetAfter(t: ReturnType<typeof setUp>, ms: number, revision: number) {
+  await vi.advanceTimersByTimeAsync(ms)
+  while (t.socket().closed) {
+    await vi.advanceTimersByTimeAsync(1000)
+  }
+  t.socket().receive(hello(revision))
+}
+
+test('aLongSleepReloadsTheList', async () => {
+  const t = setUp()
+  t.socket().receive(hello(90))
+  await t.answer(reply(90, [event('kept', 80), event('lost', 90)]))
+  t.socket().onclose?.()
+
+  // The database was restored meanwhile, and its revision has since passed the page's.
+  await greetAfter(t, 5 * 60_000 + 1, 95)
+  expect(t.fetches.map((f) => f.query)).toEqual(['limit=50', 'limit=50'])
+  expect(t.ids()).toEqual(['kept', 'lost']) // until the new list is there
+  await t.answer(reply(95, [event('kept', 80), event('new', 95)]))
+
+  expect(t.ids()).toEqual(['kept', 'new'])
+  expect(t.seen.connected).toBe(true)
+})
+
+test('a shorter one only asks for what changed', async () => {
+  const t = setUp()
+  t.socket().receive(hello(3))
+  await t.answer(reply(3, [event('a', 3)]))
+  t.socket().onclose?.()
+
+  await greetAfter(t, 4 * 60_000, 4)
+  expect(t.fetches[1].query).toBe('sinceRevision=3')
+  await t.answer(reply(4, [event('b', 4)]))
+
+  expect(t.ids()).toEqual(['a', 'b'])
+})
+
+test('a long time without a break is no sleep', async () => {
+  const t = setUp()
+  t.socket().receive(hello(3))
+  await t.answer(reply(3, [event('a', 3)]))
+  for (let i = 0; i < 60; i++) {
+    await vi.advanceTimersByTimeAsync(10_000)
+    t.socket().receive({ type: 'status', status })
+  }
+  t.socket().onclose?.()
+
+  await greetAfter(t, 0, 3)
+  expect(t.fetches[1].query).toBe('sinceRevision=3')
+})
+
+test('a computer that slept reloads the list, whatever the old socket still delivers', async () => {
+  const t = setUp()
+  t.socket().receive(hello(3))
+  await t.answer(reply(3, [event('lost', 3)]))
+
+  vi.setSystemTime(Date.now() + 3_600_000) // timers do not run in a sleep
+  t.socket().receive({ type: 'status', status })
+  expect(t.seen.connected).toBe(false)
+  await greetAfter(t, 0, 4)
+  expect(t.fetches[1].query).toBe('limit=50')
+  await t.answer(reply(4, [event('new', 4)]))
+
+  expect(t.ids()).toEqual(['new'])
+})
+
+test('events that arrive during a reload count only above the revision of its list', async () => {
+  const t = setUp()
+  t.socket().receive(hello(90))
+  await t.answer(reply(90, [event('kept', 80)]))
+  t.socket().onclose?.()
+  await greetAfter(t, 5 * 60_000 + 1, 95)
+  expect(t.fetches[1].query).toBe('limit=50')
+
+  t.socket().receive(push(event('below', 96)))
+  t.socket().receive(push(event('kept', 97, { phase: 'fading' })))
+  t.socket().receive(push(event('above', 99)))
+  // Without the first one, which was merged away by then.
+  await t.answer(reply(98, [event('kept', 98, { phase: 'over' })]))
+  expect(t.fetches[2].query).toBe('sinceRevision=98')
+  await t.answer(reply(98, []))
+
+  expect(t.ids()).toEqual(['above', 'kept'])
+  expect(visibleEvents(t.seen.state!)[1].phase).toBe('over')
+  expect(t.seen.state?.revision).toBe(99)
+})
+
+test('a list that was asked for before a sleep is as old as the sleep', async () => {
+  const t = setUp()
+  t.socket().receive(hello(3))
+  vi.setSystemTime(Date.now() + 3_600_000) // timers do not run in a sleep
+  await t.answer(reply(3, [event('lost', 3)]))
+
+  t.socket().receive({ type: 'status', status })
+  expect(t.seen.connected).toBe(false)
+  await greetAfter(t, 0, 4)
+
+  expect(t.fetches[1].query).toBe('limit=50')
+})
+
+test('a reload that did not finish is done again', async () => {
+  const t = setUp()
+  t.socket().receive(hello(90))
+  await t.answer(reply(90, [event('lost', 90)]))
+  t.socket().onclose?.()
+  await greetAfter(t, 6 * 60_000, 95)
+  t.fetches[1].reject(new Error('503'))
+
+  await greetAfter(t, 0, 95)
+
+  expect(t.fetches[2].query).toBe('limit=50')
+})
+
 test('keeps asking for limit=50 until a list has been applied', async () => {
   const t = setUp()
   t.socket().receive(push(event('a', 7)))

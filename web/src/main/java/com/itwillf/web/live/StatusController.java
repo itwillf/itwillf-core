@@ -8,7 +8,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /** {@code GET /api/status}: the scanner's last report and the server's time. */
-@LiveOnly
 @RestController
 class StatusController {
 

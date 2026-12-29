@@ -19,6 +19,12 @@ public interface FakeExchange extends AutoCloseable {
     /** Sends a trade, made now, to every connection subscribed to the pair. */
     void trade(String symbol, double price, double quantity, Side takerSide, long id);
 
+    /** Leaves requests for candles without an answer from now on. */
+    void holdCandles();
+
+    /** Waits until candles were asked for. */
+    void awaitCandleRequest();
+
     /** Sends the last trade of the pair again. */
     void repeatLast(String symbol);
 

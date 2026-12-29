@@ -21,3 +21,20 @@ tasks.register<JavaExec>("loadSource") {
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass = "com.itwillf.scanner.load.LoadSource"
 }
+
+// Chooses and checks the settings of the detection with Binance's public archive: docs/tuning.
+// ./gradlew :scanner:archiveDownload --args='--to=2026-12-27 --days=15 --dir=/tmp/archive'
+tasks.register<JavaExec>("archiveDownload") {
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass = "com.itwillf.scanner.archive.ArchiveDownload"
+    maxHeapSize = "4g"
+}
+
+// ./gradlew :scanner:archiveReplay --args='--dir=/tmp/archive --from=2026-12-13 --to=2026-12-23'
+// One core and about 1 GB each, so that several can run at once.
+tasks.register<JavaExec>("archiveReplay") {
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass = "com.itwillf.scanner.archive.ArchiveReplay"
+    maxHeapSize = "1g"
+    jvmArgs("-XX:+UseSerialGC")
+}

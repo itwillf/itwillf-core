@@ -139,6 +139,21 @@ class DatabaseTest {
         }
     }
 
+    /** After a failover the old connections may lead to a server that will never take a write again. */
+    @Test
+    void aConnectionThatMayNotWriteIsReplaced() throws SQLException {
+        String url = TestDatabase.freshUrl();
+        TestDatabase.readOnly(url, true);
+        try (var pool = Database.open(url, 1)) {
+            var store = new EventStore(pool);
+            assertThrows(StoreException.class, store::claim);
+
+            TestDatabase.readOnly(url, false);
+
+            assertEquals(1, store.claim().number());
+        }
+    }
+
     private static boolean answers(Connection connection) throws SQLException {
         try (var statement = connection.createStatement(); var row = statement.executeQuery("select 1")) {
             return row.next();

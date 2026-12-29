@@ -130,7 +130,8 @@ final class EventFeed implements SmartLifecycle {
             return new EventsReply(current, true, store.latest(PAGE_SIZE));
         } catch (StoreException e) {
             // The database is down, which the feed's thread warns about. Answer from memory.
-            log.debug("Cannot read the changes after {}, answering from memory", revision, e);
+            log.debug("Cannot read the changes after {}, answering from memory: {}", revision,
+                    StoreException.describe(e));
             Snapshot current = snapshot;
             if (current == null) {
                 throw e;
@@ -214,7 +215,8 @@ final class EventFeed implements SmartLifecycle {
                     // Reported only if reading works: otherwise the whole database is down.
                     if (listenFailure != null && !listenReported) {
                         listenReported = true;
-                        log.warn("Cannot listen for changes, reading every second instead", listenFailure);
+                        log.warn("Cannot listen for changes, reading every second instead: {}",
+                                StoreException.describe(listenFailure), StoreException.traceOf(listenFailure));
                     }
                 } catch (Throwable e) {
                     if (changes != listener) {
@@ -222,7 +224,8 @@ final class EventFeed implements SmartLifecycle {
                     }
                     if (!readFailing) {
                         readFailing = true;
-                        log.warn("Cannot follow the database, retrying every second", e);
+                        log.warn("Cannot follow the database, retrying every second: {}",
+                                StoreException.describe(e), StoreException.traceOf(e));
                     }
                 }
                 if (listenFailure == null && listenReported) {

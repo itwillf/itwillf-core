@@ -3,6 +3,7 @@ package com.itwillf.scanner.collect;
 import static java.util.Objects.requireNonNull;
 
 import com.itwillf.core.market.BarChunk;
+import com.itwillf.scanner.detect.Failures;
 import com.itwillf.store.BarStore;
 import com.itwillf.store.StoreException;
 import java.time.Duration;
@@ -87,7 +88,8 @@ final class HistoryWriter implements AutoCloseable {
                 } catch (StoreException | Error e) {
                     if (!failing) {
                         failing = true;
-                        log.warn("Cannot store price history, retrying every {} ms", retryDelay.toMillis(), e);
+                        log.warn("Cannot store price history, retrying every {} ms: {}",
+                                retryDelay.toMillis(), Failures.describe(e), StoreException.traceOf(e));
                     }
                     pause();
                 } catch (RuntimeException e) {

@@ -31,16 +31,15 @@ Needs JDK 21, Node 22 and a running Docker daemon (the tests start PostgreSQL in
 
 ```sh
 ./gradlew build                 # all modules, all tests, UI bundled into the web jar
-./gradlew :web:bootRun          # page and API on http://localhost:8080
+./gradlew :web:bootTestRun      # page and API on http://localhost:8080, with a throwaway database
 ./gradlew :scanner:bootRun      # scanner, health on http://localhost:8081/actuator/health
 ```
 
-For UI work, run `npm run dev` in `ui/` next to `:web:bootRun`. Vite forwards `/api` and
-`/ws` to port 8080. Add `-PskipUi` to a Gradle build to leave the UI out.
+For UI work, run `npm run dev` in `ui/` next to `:web:bootTestRun`. Vite forwards `/api` and
+`/ws` to port 8080. Add `-PskipUi` to a Gradle build to leave the UI out. `npm run build` makes one
+file of the page, with its script and style inside.
 
-`bootRun` shows the placeholder page. The live page needs `ITWILLF_LIVE=true` and a
-`DATABASE_URL`; the web app in production has neither yet. To see it with made-up events on a
-throwaway database, on http://localhost:8080:
+To see the page with made-up events:
 
 ```sh
 ./gradlew :web:bootTestRun --args='--demo=true'
@@ -49,6 +48,9 @@ throwaway database, on http://localhost:8080:
 Without `--demo=true` it starts empty; `POST /test/events` and `POST /test/status` take one
 event or scanner status as JSON. None of this is part of the shipped app.
 
+The web app itself, `:web:bootRun`, shows what a scanner has written to the database. It needs a
+`DATABASE_URL` and does not start without one. It never changes the schema; see below for that.
+
 ### Collecting
 
 With a `DATABASE_URL` (`postgresql://user:password@host:port/database`) the scanner reads every
@@ -56,6 +58,12 @@ trade on every Binance spot pair. It keeps 10-second bars for 3 days and one-min
 30 days, and records any time in which it may have missed trades as unknown. Once a minute it
 logs a line of figures about this. Without a `DATABASE_URL` it starts, stays healthy and collects
 nothing.
+
+It compares each pair with its own past day and with the market, and publishes what is unusual as
+events. After a start it first reads the past day from the database, and asks Binance for what is
+missing. That takes a few minutes with an empty database, and seconds after a restart. The numbers
+that decide what is unusual are in `scanner/src/main/resources/application.yml` under
+`itwillf.detection`; one of them can be replaced with, for example, `--itwillf.detection.page-bar=7`.
 
 The scanner does not create the tables itself. Do that first, and again after a change to the
 schema:
@@ -69,6 +77,44 @@ export DATABASE_URL=postgresql://user:password@localhost:5432/itwillf
 `migrate` brings the database up to date and exits. Binance refuses connections from US
 addresses, so collecting does not work from there.
 
+### Replaying history
+
+`replay` runs the detection over the stored price history, with the numbers in `application.yml` or
+others, and prints what it would have found: events and alerts for each day, and every alert.
+
+```sh
+java -Xmx300m -XX:+UseSerialGC -jar scanner/build/libs/scanner-0.0.1-SNAPSHOT.jar \
+  replay --days=3 --out=events.csv --itwillf.detection.page-bar=7
+```
+
+It reads `DATABASE_URL` and writes nothing to the database. `--bars=60` reads the one-minute bars,
+which are kept for longer, instead of the 10-second ones. `--out` writes a line for each event.
+Windows shorter than a bar are left out, and a move is found up to a bar later than live. The day
+before the period tells what is normal. Only 3 days of 10-second bars are kept, so with `--days=3`
+less is found in windows under a minute at first. The hour that is running is not part of it.
+
+In production it runs beside the live scanner on the same small machine:
+
+```sh
+fly ssh console -a itwillf-scanner -C "nice -n 19 java -Xmx300m -XX:+UseSerialGC -jar /app/app.jar replay --days=1"
+```
+
+Always give it `-Xmx`, or Java takes what the scanner needs. With 1,400 pairs it needs between 160
+and 200 MB of heap, and with `-Xmx300m` it takes about 360 MB in all. It uses one database
+connection. A day takes a minute or two on a free core, and longer beside the scanner.
+
+To choose the numbers, there is a finer replay of Binance's public archive of one-second candles.
+It needs no database. The first day only tells what is normal:
+
+```sh
+./gradlew :scanner:archiveDownload --args='--to=2026-12-27 --days=15 --dir=/tmp/archive'
+./gradlew :scanner:archiveReplay --args='--dir=/tmp/archive --from=2026-12-13 --to=2026-12-27 --out=/tmp/events.csv'
+```
+
+A downloaded day is about 60 MB and is not fetched again. One that Binance is still publishing is
+not saved, and the command says so and fails; run it again later. Replays use one core and up to
+1 GB each, so several can run at once, each with its own period or numbers.
+
 ### Browser tests
 
 In `ui/`: `npm ci`, `npx playwright install chromium` once, then
@@ -76,25 +122,29 @@ In `ui/`: `npm ci`, `npx playwright install chromium` once, then
 
 ## Deploy
 
-Every push to `main` runs all the checks, then deploys both apps to Fly. If a check fails,
-nothing is deployed. Before the scanner is replaced, Fly runs its `migrate` command, and a
-failure stops the scanner's deploy. The `FLY_API_TOKEN` repository secret must cover both apps.
+Every push to `main` runs all the checks, then deploys the scanner and after it the web app to Fly.
+Before the scanner is replaced, Fly runs its `migrate` command. Any failure stops the rest: if a
+check, the migration or the scanner's deploy fails, the web app is not touched. The `FLY_API_TOKEN`
+repository secret must cover both apps.
 
-The scanner collects nothing in production until a Fly Managed Postgres cluster is attached to it.
-This sets its `DATABASE_URL` secret:
+Both apps need the same Fly Managed Postgres cluster. Attaching it sets the `DATABASE_URL` secret:
 
 ```sh
 fly mpg attach <cluster> -a itwillf-scanner
+fly mpg attach <cluster> -a itwillf-web
 ```
 
-Do it before the deploy that needs the database, if you can. Attaching restarts the app without
-running `migrate`, so if you attach later, run the last Deploy workflow run on GitHub again.
+Do it before the deploy that needs the database. Without it the scanner collects nothing, and the
+web app does not start. Fly does not roll back a rolling deploy that fails, so the page could then be
+down. The workflow therefore checks first that `itwillf-web` has the secret, and fails if not; a deploy
+by hand does not check. Attaching restarts the app without running `migrate`, so if you attach
+later, run the last Deploy workflow run on GitHub again.
 
-To deploy by hand:
+To deploy by hand, in this order:
 
 ```sh
-flyctl deploy . -c deploy/fly.web.toml
 flyctl deploy . -c deploy/fly.scanner.toml
+flyctl deploy . -c deploy/fly.web.toml
 ```
 
 ## License

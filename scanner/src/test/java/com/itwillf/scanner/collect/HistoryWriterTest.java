@@ -1,6 +1,7 @@
 package com.itwillf.scanner.collect;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.adapters.testing.FakeBinance;
@@ -68,6 +69,10 @@ class HistoryWriterTest {
             assertEquals(0, writer.takeBytes());
         }
         assertEquals(List.of(0, 1, 2), stored());
+        // Neither the address nor a stack trace that has it.
+        assertFalse(output.getAll().contains("SQLException:"), output.getAll());
+        assertFalse(output.getAll().lines().anyMatch(line -> line.contains("HistoryWriter")
+                && line.contains("localhost")), output.getAll());
     }
 
     @Test
@@ -100,6 +105,19 @@ class HistoryWriterTest {
         }
         assertEquals(1, store.read("binance", 10, START.plusSeconds(60), START.plusSeconds(120)).size());
         assertTrue(output.getAll().contains("Dropping " + block(0)), output.getAll());
+    }
+
+    @Test
+    void anErrorIsLoggedWithItsTrace(CapturedOutput output) {
+        DataSource broken = (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
+                    throw new AssertionError("made up by the test");
+                });
+        try (var writer = new HistoryWriter(new BarStore(broken), RETRY_DELAY)) {
+            writer.add(block(0));
+            FakeBinance.await("failure", () -> output.getAll().contains("Cannot store"));
+            FakeBinance.await("trace", () -> output.getAll().contains("at com.itwillf.store.BarStore.put("));
+        }
     }
 
     @Test

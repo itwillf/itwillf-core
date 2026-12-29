@@ -9,7 +9,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /** {@code GET /api/events}: the latest events, or what changed after a revision. */
-@LiveOnly
 @RestController
 class EventsController {
 

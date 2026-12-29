@@ -5,7 +5,7 @@
 app = "itwillf-scanner"
 primary_region = "fra" # Binance and Bybit refuse US IPs; stay in Europe.
 # How long a stopping machine may take to hand over and store its last minute. The parts of the app
-# limit themselves to about 10 s together. Fly's default is 5 s.
+# limit themselves to about 15 s together. Fly's default is 5 s.
 kill_timeout = "30s"
 
 [build]
@@ -16,7 +16,8 @@ kill_timeout = "30s"
   release_command = "migrate"
   release_command_timeout = "10m"
   # The new machine starts and must pass its checks before the old one stops.
-  # Publishing handover itself is done in-app with a Postgres advisory lock.
+  # The apps hand over publishing themselves: the scanner that claimed the database last publishes
+  # (class Takeover). Build step 5 replaces that with a Postgres advisory lock.
   strategy = "bluegreen"
 
 [checks]

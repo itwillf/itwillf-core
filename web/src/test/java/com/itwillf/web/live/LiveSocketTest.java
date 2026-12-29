@@ -290,7 +290,7 @@ class LiveSocketTest {
 
     private void start(boolean awaitLoad) {
         app = SpringApplication.run(WebApplication.class,
-                "--server.port=0", "--itwillf.live=true", "--itwillf.database-url=" + url);
+                "--server.port=0", "--itwillf.database-url=" + url);
         if (awaitLoad) {
             await().atMost(Duration.ofSeconds(10)).until(app.getBean(EventFeed.class)::loaded);
         }

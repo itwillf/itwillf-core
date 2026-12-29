@@ -2,6 +2,7 @@ package com.itwillf.store;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.SQLExceptionOverride;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URLDecoder;
@@ -29,6 +30,9 @@ public final class Database {
             "loginTimeout", "5",
             "socketTimeout", "10",
             "tcpKeepAlive", "true");
+
+    /** The SQLState of a write that a server refuses because it only answers reads. */
+    private static final String READ_ONLY = "25006";
 
     private Database() {
     }
@@ -58,7 +62,21 @@ public final class Database {
         config.setIdleTimeout(Duration.ofMinutes(5).toMillis());
         // Fly's proxy may close connections older than 10 minutes.
         config.setMaxLifetime(Duration.ofMinutes(9).toMillis());
+        config.setExceptionOverride(new ReadOnlyServers());
         return new HikariDataSource(config);
+    }
+
+    /**
+     * Lets go of a connection to a server that only answers reads. After a failover that may be the
+     * old one, while a new connection leads to the one that took over.
+     */
+    private static final class ReadOnlyServers implements SQLExceptionOverride {
+        // The interface has an Override of its own.
+        @java.lang.Override
+        public SQLExceptionOverride.Override adjudicate(SQLException e) {
+            return READ_ONLY.equals(e.getSQLState())
+                    ? SQLExceptionOverride.Override.MUST_EVICT : SQLExceptionOverride.Override.CONTINUE_EVICT;
+        }
     }
 
     /** One connection outside the pool. The caller closes it. */
