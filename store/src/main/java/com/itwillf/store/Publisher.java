@@ -24,8 +24,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Every write of events and of the scanner status. Each one is a single transaction that fails with
- * {@link StalePublisherException} once a newer publisher has claimed the store, and that
- * notifies the {@code itwillf} channel when it commits.
+ * {@link StalePublisherException} once a newer publisher has claimed the store.
  */
 public final class Publisher {
 
@@ -78,7 +77,6 @@ public final class Publisher {
                 }
                 published.add(numbered);
             }
-            notifyListeners(connection);
             return List.copyOf(published);
         });
     }
@@ -110,7 +108,6 @@ public final class Publisher {
                 addHistory(connection, event.getKey(), revision, now, body);
                 revision++;
             }
-            notifyListeners(connection);
             return lost.size();
         });
     }
@@ -153,7 +150,6 @@ public final class Publisher {
                 statement.setString(1, EventJson.write(status));
                 statement.executeUpdate();
             }
-            notifyListeners(connection);
             return null;
         });
     }
@@ -244,12 +240,6 @@ public final class Publisher {
             setInstant(statement, 3, at);
             statement.setString(4, body);
             statement.executeUpdate();
-        }
-    }
-
-    private static void notifyListeners(Connection connection) throws SQLException {
-        try (var statement = connection.prepareStatement("select pg_notify('itwillf', '')")) {
-            statement.execute();
         }
     }
 

@@ -5,11 +5,13 @@ plugins {
 
 dependencies {
     implementation(project(":core"))
-    implementation(project(":store"))
+    implementation("tools.jackson.core:jackson-databind")
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-websocket")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     testImplementation("org.springframework.boot:spring-boot-starter-test")
+    // The events in their stored form, and samples. No test needs a database.
+    testImplementation(project(":store"))
     testImplementation(testFixtures(project(":store")))
 }
 

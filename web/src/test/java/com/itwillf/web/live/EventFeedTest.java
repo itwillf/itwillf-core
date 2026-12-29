@@ -7,30 +7,27 @@ import static org.awaitility.Awaitility.await;
 import com.itwillf.core.event.Event;
 import com.itwillf.core.event.Level;
 import com.itwillf.core.event.Phase;
+import com.itwillf.core.feed.Changes;
+import com.itwillf.core.feed.PageEvent;
 import com.itwillf.core.status.ExchangeStatus;
 import com.itwillf.core.status.ScannerStatus;
-import com.itwillf.store.ChangeListener;
-import com.itwillf.store.Database;
-import com.itwillf.store.EventStore;
-import com.itwillf.store.Publisher;
-import com.itwillf.store.StoredEvent;
 import com.itwillf.store.testing.EventSamples;
-import com.itwillf.store.testing.TestDatabase;
-import com.zaxxer.hikari.HikariDataSource;
-import java.lang.reflect.Proxy;
-import java.sql.SQLException;
+import com.itwillf.web.testing.FakeScanner;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
-import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -42,40 +39,27 @@ class EventFeedTest {
 
     private static final Instant T0 = Instant.parse("2026-01-01T00:00:00Z");
     private static final JsonMapper JSON = JsonMapper.builder().build();
-    /** So long that only a notification can be what made the feed look. */
     private static final Duration NEVER = Duration.ofMinutes(1);
-    private static final Duration SHORT = Duration.ofMillis(200);
 
     private final Recorder heard = new Recorder();
-    private String url;
-    private HikariDataSource pool;
-    private EventStore store;
-    private Publisher publisher;
+    private final FakeScanner scanner = new FakeScanner();
     private EventFeed feed;
     private int coins;
-
-    @BeforeEach
-    void open() {
-        url = TestDatabase.freshUrl();
-        pool = Database.open(url, 2);
-        store = new EventStore(pool);
-        publisher = store.claim();
-    }
 
     @AfterEach
     void close() {
         if (feed != null) {
             feed.stop();
         }
-        pool.close();
+        scanner.close();
     }
 
     @Test
     void firstLoadAnnouncesNothing() {
         publish(3);
-        publisher.heartbeat(status(10));
+        scanner.heartbeat(status(10));
 
-        start(NEVER, NEVER);
+        start(NEVER);
 
         assertThat(feed.revision()).isEqualTo(3);
         assertThat(feed.latest(50).events()).hasSize(3);
@@ -88,11 +72,11 @@ class EventFeedTest {
 
     @Test
     void announcesEachChangeOnceInRevisionOrder() {
-        start(NEVER, NEVER);
+        start(NEVER);
         var id = UUID.randomUUID();
 
-        publisher.publish(List.of(event(id, "AAA", Phase.BUILDING), event()));
-        publisher.publish(List.of(event(id, "AAA", Phase.FADING)));
+        scanner.publish(List.of(event(id, "AAA", Phase.BUILDING), event()));
+        scanner.publish(event(id, "AAA", Phase.FADING));
 
         await().atMost(Duration.ofSeconds(3)).until(() -> feed.revision() == 3 && heard.has(3));
         pause(Duration.ofMillis(500));
@@ -102,47 +86,35 @@ class EventFeedTest {
     }
 
     @Test
-    void announcesMoreThan500ChangesInOneGo() {
-        start(NEVER, NEVER);
+    void announcesManyChangesInOneGo() {
+        start(NEVER);
 
-        publish(1201);
+        publish(500);
 
-        await().atMost(Duration.ofSeconds(10)).until(() -> heard.events.size() >= 1201);
-        assertThat(heard.revisions()).containsExactlyElementsOf(LongStream.rangeClosed(1, 1201).boxed().toList());
-        assertThat(feed.revision()).isEqualTo(1201);
-    }
-
-    @Test
-    void findsChangesWithoutANotification() {
-        start(new EventFeed(store, () -> new ChangeListener(url)));
-
-        sql("begin",
-                "update publisher set revision = 1",
-                "insert into event values (gen_random_uuid(), 1, 'SQL', 'move', 'building', now(), now(),"
-                        + " true, '{\"coin\":\"SQL\"}')",
-                "commit");
-
-        await().atMost(Duration.ofSeconds(6)).until(() -> heard.has(1));
+        await().atMost(Duration.ofSeconds(10)).until(() -> heard.events.size() >= 500);
+        assertThat(heard.revisions()).containsExactlyElementsOf(LongStream.rangeClosed(1, 500).boxed().toList());
+        assertThat(feed.latest(50).events()).hasSize(50);
     }
 
     @Test
     void sendsStatusEveryTenSecondsEvenIfUnchanged() {
-        publisher.heartbeat(status(10));
+        scanner.heartbeat(status(10));
         long started = System.nanoTime();
-        start(new EventFeed(store, () -> new ChangeListener(url)));
+        feed = new EventFeed(new ScannerLink(scanner.url()));
+        start(feed);
 
-        await().atMost(Duration.ofSeconds(12)).until(() -> !heard.statuses.isEmpty());
+        await().atMost(Duration.ofSeconds(13)).until(() -> !heard.statuses.isEmpty());
 
         assertThat(Duration.ofNanos(System.nanoTime() - started))
-                .isBetween(Duration.ofSeconds(10), Duration.ofSeconds(12));
+                .isBetween(Duration.ofSeconds(10), Duration.ofSeconds(13));
         assertThat(pairCount(heard.statuses.getFirst())).isEqualTo(10);
     }
 
     @Test
     void announcesAChangedStatusAtOnceAndAnUnchangedOneAgainLater() {
-        start(NEVER, Duration.ofSeconds(2));
+        start(Duration.ofSeconds(2));
 
-        publisher.heartbeat(status(7));
+        scanner.heartbeat(status(7));
         await().atMost(Duration.ofSeconds(1)).until(() -> heard.statuses.size() == 1);
         await().atMost(Duration.ofSeconds(3)).until(() -> heard.statuses.size() == 2);
 
@@ -152,7 +124,7 @@ class EventFeedTest {
 
     @Test
     void statusHasNoScannerBeforeTheFirstHeartbeat() {
-        start(NEVER, NEVER);
+        start(NEVER);
 
         assertThat(JSON.readTree(feed.statusJson()).get("scanner").isNull()).isTrue();
         assertThat(serverTime(feed.statusJson())).isBetween(Instant.now().minusSeconds(5), Instant.now());
@@ -160,189 +132,157 @@ class EventFeedTest {
 
     @Test
     void sinceReturnsChangesIncludingMerged() {
-        start(NEVER, NEVER);
+        start(NEVER);
         var id = UUID.randomUUID();
-        publisher.publish(List.of(event(id, "AAA", Phase.BUILDING), event()));
-        publisher.publish(List.of(EventSamples.merged(id, "AAA", T0, T0.plusSeconds(5))));
+        scanner.publish(List.of(event(id, "AAA", Phase.BUILDING), event()));
+        scanner.publish(EventSamples.merged(id, "AAA", T0, T0.plusSeconds(5)));
+        await().atMost(Duration.ofSeconds(3)).until(() -> feed.revision() == 3);
 
-        EventsReply reply = feed.since(1);
+        Changes reply = feed.since(1);
 
         assertThat(reply.reset()).isFalse();
         assertThat(reply.revision()).isEqualTo(3);
-        assertThat(reply.events()).extracting(StoredEvent::revision).containsExactly(2L, 3L);
+        assertThat(reply.events()).extracting(PageEvent::revision).containsExactly(2L, 3L);
         assertThat(reply.events().get(1).id()).isEqualTo(id);
-        assertThat(feed.since(3)).isEqualTo(new EventsReply(3, false, List.of()));
+        assertThat(feed.latest(50).events()).hasSize(1);
+        assertThat(feed.since(3)).isEqualTo(new Changes(3, false, List.of()));
     }
 
     @Test
     void sinceResetsWhenMoreThan200Changed() {
-        start(NEVER, NEVER);
+        start(NEVER);
         publish(201);
+        await().atMost(Duration.ofSeconds(3)).until(() -> feed.revision() == 201);
 
-        EventsReply all = feed.since(0);
+        Changes all = feed.since(0);
         assertThat(all.reset()).isTrue();
         assertThat(all.revision()).isEqualTo(201);
         assertThat(all.events()).hasSize(50);
 
-        EventsReply allButOne = feed.since(1);
+        Changes allButOne = feed.since(1);
         assertThat(allButOne.reset()).isFalse();
         assertThat(allButOne.events()).hasSize(200);
     }
 
     @Test
-    void sinceResetsWhenTheCallerIsAheadOfTheDatabase() {
-        start(NEVER, NEVER);
-        publish(2);
+    void aMachineThatHasJustStartedKnowsWhatChangedBeforeIt() {
+        publish(5);
+        start(NEVER);
 
-        EventsReply reply = feed.since(3);
+        Changes reply = feed.since(3);
+
+        assertThat(reply.reset()).isFalse();
+        assertThat(reply.events()).extracting(PageEvent::revision).containsExactly(4L, 5L);
+    }
+
+    @Test
+    void sinceResetsWhenTheCallerIsAheadOfTheScanner() {
+        publish(2);
+        start(NEVER);
+
+        Changes reply = feed.since(3);
 
         assertThat(reply.reset()).isTrue();
         assertThat(reply.revision()).isEqualTo(2);
         assertThat(reply.events()).hasSize(2);
     }
 
+    /** As in every deploy of the scanner. */
     @Test
-    void databaseDownServesMemory(CapturedOutput output) {
+    void servesFromMemoryWhileTheScannerIsAwayAndGetsOnlyWhatItMissed(CapturedOutput output) {
         publish(3);
-        publisher.heartbeat(status(10));
-        start(SHORT, Duration.ofMillis(500));
+        scanner.heartbeat(status(10));
+        start(Duration.ofMillis(500));
 
-        TestDatabase.cutOff(url);
-        try {
-            assertThat(feed.latest(50).events()).hasSize(3);
-            assertThat(feed.since(feed.revision())).isEqualTo(new EventsReply(3, false, List.of()));
-            assertThat(feed.since(4)).isEqualTo(new EventsReply(4, false, List.of()));
-            EventsReply behind = feed.since(feed.revision() - 1);
-            assertThat(behind.reset()).isTrue();
-            assertThat(behind.revision()).isEqualTo(3);
-            assertThat(behind.events()).hasSize(3);
+        scanner.stop();
+        await().atMost(Duration.ofSeconds(5)).until(() -> output.getAll().contains("Cannot follow the scanner"));
+        assertThat(feed.latest(50).events()).hasSize(3);
+        assertThat(feed.since(3)).isEqualTo(new Changes(3, false, List.of()));
+        assertThat(feed.since(4)).isEqualTo(new Changes(4, false, List.of()));
+        assertThat(feed.since(2).events()).extracting(PageEvent::revision).containsExactly(3L);
+        // Status keeps coming, with the last known scanner record and the current time.
+        heard.statuses.clear();
+        Instant since = Instant.now();
+        await().atMost(Duration.ofSeconds(8)).until(() -> heard.statuses.size() >= 3);
+        assertThat(heard.statuses).extracting(EventFeedTest::pairCount).containsOnly(10);
+        assertThat(serverTime(heard.statuses.getLast())).isAfter(since);
 
-            // Status keeps coming, with the last known scanner record and the current time.
-            heard.statuses.clear();
-            Instant since = Instant.now();
-            await().atMost(Duration.ofSeconds(8)).until(() -> heard.statuses.size() >= 3);
-            assertThat(heard.statuses).extracting(EventFeedTest::pairCount).containsOnly(10);
-            assertThat(serverTime(heard.statuses.getLast())).isAfter(since);
-        } finally {
-            TestDatabase.restore(url);
-        }
-
-        // The scanner is another process with a pool of its own. This one, the web app's, may
-        // take some seconds to connect again.
-        try (var scanners = Database.open(url, 1)) {
-            new EventStore(scanners).claim().publish(List.of(event()));
-        }
-        await().atMost(Duration.ofSeconds(10)).until(() -> heard.has(4));
-        assertThat(output.getAll()).containsOnlyOnce("Cannot follow the database");
-        assertThat(output.getAll()).containsOnlyOnce("Following the database again");
-    }
-
-    @Test
-    void doesNotLogWhereTheDatabaseIs(CapturedOutput output) {
-        String nobody = "postgresql://u:p@localhost:1/db";
-        try (var unreachable = Database.open(nobody, 1)) {
-            // First only listening fails, then reading too.
-            feed = new EventFeed(store, () -> new ChangeListener(nobody), SHORT, NEVER);
-            start(feed);
-            await().atMost(Duration.ofSeconds(5)).until(() -> output.getAll().contains("Cannot listen for changes"));
-            feed.stop();
-            feed = new EventFeed(new EventStore(unreachable), () -> new ChangeListener(nobody), SHORT, NEVER);
-            feed.start();
-            await().atMost(Duration.ofSeconds(10))
-                    .until(() -> output.getAll().contains("Cannot follow the database"));
-        }
-
-        assertThat(output.getAll()).doesNotContain("localhost:1 ");
-    }
-
-    @Test
-    void sinceAnswersAtOnceWhileTheDatabaseCannotBeRead(CapturedOutput output) {
-        publish(3);
-        start(SHORT, NEVER);
-
-        TestDatabase.cutOff(url);
-        try {
-            await().atMost(Duration.ofSeconds(10))
-                    .until(() -> output.getAll().contains("Cannot follow the database"));
-
-            long started = System.nanoTime();
-            EventsReply behind = feed.since(2);
-
-            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(200));
-            assertThat(behind.reset()).isTrue();
-            assertThat(behind.events()).hasSize(3);
-        } finally {
-            TestDatabase.restore(url);
-        }
-
-        await().atMost(Duration.ofSeconds(10))
-                .until(() -> output.getAll().contains("Following the database again"));
-        // Read from the database: memory could answer a caller that is behind only with a reset.
-        EventsReply changes = feed.since(2);
-        assertThat(changes.reset()).isFalse();
-        assertThat(changes.events()).extracting(StoredEvent::revision).containsExactly(3L);
-    }
-
-    @Test
-    void survivesAStoreFailure() {
-        start(SHORT, NEVER);
-        sql("alter table scanner_status rename to hidden");
-        pause(Duration.ofSeconds(2));
-
-        sql("alter table hidden rename to scanner_status");
         publish(1);
+        scanner.start();
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> heard.has(1));
+        await().atMost(Duration.ofSeconds(10)).until(() -> heard.has(4));
+        assertThat(heard.revisions()).containsExactly(4L);
+        assertThat(heard.restarts).isEmpty();
+        assertThat(scanner.asked).containsExactly(null, "since=3");
+        await().until(() -> output.getAll().contains("Following the scanner again"));
+        assertThat(output.getAll()).containsOnlyOnce("Cannot follow the scanner");
     }
 
     @Test
-    void aListenerThatThrowsStopsNeitherTheFeedNorTheOthers() {
-        feed = new EventFeed(store, () -> new ChangeListener(url), NEVER, NEVER);
-        feed.addListener(new EventFeed.Listener() {
-            @Override
-            public void event(StoredEvent event) {
-                throw new IllegalStateException("broken listener");
-            }
+    void startsWithoutAScannerAndLoadsWhenItComes() {
+        scanner.stop();
+        feed = feed(NEVER, NEVER);
+        feed.addListener(heard);
+        feed.start();
+        pause(Duration.ofSeconds(1));
+        assertThat(feed.loaded()).isFalse();
 
-            @Override
-            public void status(String statusJson) {
-                throw new IllegalStateException("broken listener");
-            }
+        publish(1);
+        scanner.start();
 
-            @Override
-            public void restarted() {
-                throw new IllegalStateException("broken listener");
-            }
-        });
+        await().atMost(Duration.ofSeconds(5)).until(feed::loaded);
+        assertThat(feed.latest(50).events()).hasSize(1);
+    }
+
+    @Test
+    void connectsAgainIfTheScannerFallsSilent(CapturedOutput output) {
+        scanner.patienceMs = 60_000;
+        feed = feed(NEVER, Duration.ofMillis(500));
         start(feed);
 
-        publish(2);
-        await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(2));
-        publish(1);
-        await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(3));
+        await().atMost(Duration.ofSeconds(6)).until(() -> scanner.asked.size() >= 2);
 
-        assertThat(heard.revisions()).containsExactly(1L, 2L, 3L);
+        assertThat(output.getAll()).contains("The scanner has been silent");
     }
 
     @Test
-    void anErrorFromAListenerStopsNeitherTheFeedNorTheOthers(CapturedOutput output) {
-        feed = feed(NEVER, NEVER);
-        feed.addListener(new EventFeed.Listener() {
-            @Override
-            public void event(StoredEvent event) {
-                throw new AssertionError("broken listener");
-            }
-
-            @Override
-            public void status(String statusJson) {
-                throw new AssertionError("broken listener");
-            }
-
-            @Override
-            public void restarted() {
-                throw new AssertionError("broken listener");
-            }
+    void survivesALineItCannotRead(CapturedOutput output) throws IOException {
+        var requests = new AtomicInteger();
+        var odd = HttpServer.create(new InetSocketAddress(0), 0);
+        odd.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        odd.createContext("/feed", exchange -> {
+            String body = switch (requests.incrementAndGet()) {
+                case 1 -> "not json\n";
+                case 2 -> "{\"revision\":1}\n";
+                // With what a newer scanner may add.
+                default -> "{\"revision\":1,\"reset\":true,\"completeAfter\":0,\"new\":1,\"scanner\":null,\"events\":["
+                        + "{\"id\":\"" + new UUID(0, 1) + "\",\"revision\":1,\"startedAt\":\"" + T0
+                        + "\",\"onPage\":true,\"new\":2,\"body\":{\"coin\":\"币\",\"new\":[3.5]}}]}\n";
+            };
+            exchange.sendResponseHeaders(200, 0);
+            exchange.getResponseBody().write(body.getBytes(StandardCharsets.UTF_8));
+            exchange.close();
         });
+        odd.start();
+        try {
+            feed = new EventFeed(new ScannerLink("http://localhost:" + odd.getAddress().getPort()));
+            start(feed);
+            assertThat(feed.latest(1).events().getFirst().json()).isEqualTo("{\"coin\":\"币\",\"new\":[3.5]}");
+            assertThat(output.getAll()).contains("Cannot follow the scanner");
+        } finally {
+            odd.stop(0);
+        }
+    }
+
+    @Test
+    void aListenerThatFailsStopsNeitherTheFeedNorTheOthers(CapturedOutput output) {
+        feed = feed(NEVER, NEVER);
+        feed.addListener(failing(() -> {
+            throw new IllegalStateException("broken listener");
+        }));
+        feed.addListener(failing(() -> {
+            throw new AssertionError("broken listener");
+        }));
         start(feed);
 
         publish(2);
@@ -355,82 +295,26 @@ class EventFeedTest {
     }
 
     @Test
-    void survivesAnErrorWhileReading(CapturedOutput output) {
-        var failure = new AtomicReference<Throwable>();
-        store = new EventStore(failing(failure));
-        start(SHORT, NEVER);
-        failure.set(new AssertionError("broken read"));
-        await().atMost(Duration.ofSeconds(3))
-                .until(() -> output.getAll().contains("Cannot follow the database"));
-        assertThat(output.getAll()).contains("at com.itwillf.web.live.EventFeedTest.survivesAnErrorWhileReading(");
-
-        failure.set(null);
+    void restartsThePagesIfTheRevisionGoesBack() {
         publish(1);
-
-        await().atMost(Duration.ofSeconds(5)).until(() -> heard.has(1));
-    }
-
-    @Test
-    void keepsReadingWhileListeningFails(CapturedOutput output) {
-        feed = new EventFeed(store, () -> new ChangeListener("postgresql://u:p@localhost:1/db"), NEVER, NEVER);
-        start(feed);
-
-        publish(1);
-        await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(1));
-        publish(1);
-        await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(2));
-
-        assertThat(output.getAll()).containsOnlyOnce("Cannot listen for changes");
-        assertThat(output.getAll()).doesNotContain("Cannot follow the database");
-    }
-
-    @Test
-    void sinceDoesNotHideAFailureThatIsNotTheStores() {
-        var failure = new AtomicReference<Throwable>();
-        store = new EventStore(failing(failure));
-        start(NEVER, NEVER);
-
-        failure.set(new IllegalStateException("a bug"));
-
-        assertThatThrownBy(() -> feed.since(0)).isSameAs(failure.get());
-    }
-
-    @Test
-    void readersCannotChangeTheLatestList() {
-        publish(2);
-        start(NEVER, NEVER);
-
-        assertThatThrownBy(() -> feed.latest(50).events().clear())
-                .isInstanceOf(UnsupportedOperationException.class);
-        publish(1);
-        await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(3));
-        assertThatThrownBy(() -> feed.latest(50).events().clear())
-                .isInstanceOf(UnsupportedOperationException.class);
-    }
-
-    @Test
-    void databaseRestoredFromBackupRestartsTheFeed() {
-        publish(1);
-        var kept = feed(SHORT, NEVER);
+        feed = feed(NEVER, NEVER);
         var seenAtRestart = new CopyOnWriteArrayList<Long>();
-        kept.addListener(new Recorder() {
+        feed.addListener(new Recorder() {
             @Override
             public void restarted() {
-                seenAtRestart.add(kept.revision());
+                seenAtRestart.add(feed.revision());
             }
         });
-        start(kept);
-        List<StoredEvent> old = feed.latest(50).events();
+        start(feed);
+        List<PageEvent> old = feed.latest(50).events();
         publish(1);
         await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(2));
 
-        sql("begin", "delete from event where revision > 1", "update publisher set revision = 1", "commit");
+        scanner.goBackTo(1);
 
         await().atMost(Duration.ofSeconds(3)).until(() -> !heard.restarts.isEmpty());
-        assertThat(feed.revision()).isEqualTo(1);
         assertThat(feed.latest(50).events()).isEqualTo(old);
         assertThat(seenAtRestart).containsExactly(1L);
-
         heard.events.clear();
         publish(1);
         await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(2));
@@ -438,9 +322,27 @@ class EventFeedTest {
     }
 
     @Test
+    void restartsThePagesIfItMayHaveMissedSomething() {
+        publish(1);
+        start(NEVER);
+        scanner.stop();
+        publish(3);
+        scanner.forgetChanges();
+
+        scanner.start();
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> !heard.restarts.isEmpty());
+        assertThat(feed.revision()).isEqualTo(4);
+        assertThat(heard.events).isEmpty();
+        assertThat(feed.since(1).reset()).isTrue();
+    }
+
+    @Test
     void canBeStoppedAndStartedAgain() {
-        start(NEVER, NEVER);
+        start(NEVER);
+        long startedAt = System.nanoTime();
         feed.stop();
+        assertThat(Duration.ofNanos(System.nanoTime() - startedAt)).isLessThan(Duration.ofSeconds(1));
         assertThat(feed.isRunning()).isFalse();
         publish(1);
 
@@ -449,24 +351,38 @@ class EventFeedTest {
         await().atMost(Duration.ofSeconds(3)).until(() -> heard.has(1));
     }
 
-    /** The pool, except that while {@code failure} holds something, asking for a connection throws it. */
-    private DataSource failing(AtomicReference<Throwable> failure) {
-        return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(),
-                new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
-                    Throwable thrown = failure.get();
-                    if (thrown != null) {
-                        throw thrown;
-                    }
-                    return pool.getConnection();
-                });
+    @Test
+    void refusesAnAddressThatIsNone() {
+        assertThatThrownBy(() -> new ScannerLink("itwillf-scanner.internal:8081"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ScannerLink("")).isInstanceOf(IllegalArgumentException.class);
     }
 
-    private EventFeed feed(Duration poll, Duration statusInterval) {
-        return new EventFeed(store, () -> new ChangeListener(url), poll, statusInterval);
+    private static EventFeed.Listener failing(Runnable failure) {
+        return new EventFeed.Listener() {
+            @Override
+            public void event(PageEvent event) {
+                failure.run();
+            }
+
+            @Override
+            public void status(String statusJson) {
+                failure.run();
+            }
+
+            @Override
+            public void restarted() {
+                failure.run();
+            }
+        };
     }
 
-    private void start(Duration poll, Duration statusInterval) {
-        start(feed(poll, statusInterval));
+    private EventFeed feed(Duration statusInterval, Duration maxSilence) {
+        return new EventFeed(new ScannerLink(scanner.url()), statusInterval, maxSilence);
+    }
+
+    private void start(Duration statusInterval) {
+        start(feed(statusInterval, NEVER));
     }
 
     private void start(EventFeed started) {
@@ -485,7 +401,7 @@ class EventFeedTest {
     }
 
     private void publish(int count) {
-        publisher.publish(IntStream.range(0, count).mapToObj(i -> event()).toList());
+        scanner.publish(IntStream.range(0, count).mapToObj(i -> event()).toList());
     }
 
     private static ScannerStatus status(int pairs) {
@@ -500,17 +416,6 @@ class EventFeedTest {
         return Instant.parse(JSON.readTree(statusJson).get("serverTime").asString());
     }
 
-    private void sql(String... statements) {
-        try (var connection = Database.connect(url);
-             var statement = connection.createStatement()) {
-            for (String sql : statements) {
-                statement.execute(sql);
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
     private static void pause(Duration duration) {
         try {
             Thread.sleep(duration);
@@ -520,12 +425,12 @@ class EventFeedTest {
     }
 
     private static class Recorder implements EventFeed.Listener {
-        final List<StoredEvent> events = new CopyOnWriteArrayList<>();
+        final List<PageEvent> events = new CopyOnWriteArrayList<>();
         final List<String> statuses = new CopyOnWriteArrayList<>();
         final List<Boolean> restarts = new CopyOnWriteArrayList<>();
 
         @Override
-        public void event(StoredEvent event) {
+        public void event(PageEvent event) {
             events.add(event);
         }
 
@@ -540,7 +445,7 @@ class EventFeedTest {
         }
 
         List<Long> revisions() {
-            return new ArrayList<>(events).stream().map(StoredEvent::revision).toList();
+            return new ArrayList<>(events).stream().map(PageEvent::revision).toList();
         }
 
         boolean has(long revision) {

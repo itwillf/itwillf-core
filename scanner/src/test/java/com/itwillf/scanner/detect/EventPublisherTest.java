@@ -44,7 +44,7 @@ class EventPublisherTest {
 
     @BeforeEach
     void create() {
-        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()));
+        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), new PageFeed(store));
         publisher.start(Optional::empty);
     }
 
@@ -124,7 +124,8 @@ class EventPublisherTest {
     private void assertOneLineEach(CapturedOutput output, String table, String bad, String good, Doing meanwhile)
             throws Exception {
         publisher.close();
-        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), Duration.ofMillis(50));
+        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), new PageFeed(store),
+                Duration.ofMillis(50));
         execute("create function refuse() returns trigger language plpgsql as"
                 + " $$ begin raise exception 'made up' using errcode = '53100'; end $$");
         execute("create trigger refuse before insert on " + table + " execute function refuse()");
@@ -178,7 +179,8 @@ class EventPublisherTest {
 
     private void assertOnlyThisOneIsDropped(TrackedEvent bad, CapturedOutput output) {
         publisher.close();
-        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), Duration.ofSeconds(30));
+        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), new PageFeed(store),
+                Duration.ofSeconds(30));
         // All in one batch, and the bad one in the middle.
         for (int i = 0; i < 10; i++) {
             publisher.changed(event(new UUID(1, i), "C" + i, Level.MOVE, Phase.BUILDING, i));
@@ -208,7 +210,8 @@ class EventPublisherTest {
     @Test
     void aHeartbeatThatFailsHoldsUpNoEvent(CapturedOutput output) {
         publisher.close();
-        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), Duration.ofMillis(50));
+        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), new PageFeed(store),
+                Duration.ofMillis(50));
         publisher.start(() -> {
             throw new IllegalStateException("made up by the test");
         });

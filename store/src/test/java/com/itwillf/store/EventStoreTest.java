@@ -7,6 +7,7 @@ import com.itwillf.core.event.Extreme;
 import com.itwillf.core.event.Level;
 import com.itwillf.core.event.Phase;
 import com.itwillf.core.event.TrackedEvent;
+import com.itwillf.core.feed.PageEvent;
 import com.itwillf.core.status.ExchangeStatus;
 import com.itwillf.core.status.ScannerStatus;
 import com.itwillf.store.testing.EventSamples;
@@ -30,7 +31,6 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.postgresql.PGConnection;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -119,7 +119,7 @@ class EventStoreTest {
     void bodyCarriesItsOwnRevision() {
         store.claim().publish(List.of(building(A, 0)));
 
-        StoredEvent stored = store.latest(1).get(0);
+        PageEvent stored = store.latest(1).get(0);
 
         assertEquals(A, stored.id());
         assertEquals(1, stored.revision());
@@ -181,7 +181,7 @@ class EventStoreTest {
         var changed = store.changedAfter(0, 50);
 
         assertEquals(List.of(B, A), ids(changed));
-        assertEquals(List.of(2L, 4L), changed.stream().map(StoredEvent::revision).toList());
+        assertEquals(List.of(2L, 4L), changed.stream().map(PageEvent::revision).toList());
         assertEquals(List.of(B), ids(store.changedAfter(0, 1)));
         assertEquals(List.of(), store.changedAfter(4, 50));
     }
@@ -275,29 +275,26 @@ class EventStoreTest {
     }
 
     @Test
-    void eachWriteNotifiesListenersOnce() throws SQLException {
+    void whatThePageShowsComesWithItsStartAndWhetherItIsStillShown() {
         var publisher = store.claim();
-        try (Connection listener = Database.connect(url);
-             var statement = listener.createStatement()) {
-            statement.execute("listen itwillf");
+        publisher.publish(List.of(building(A, 0), building(B, 10)));
+        publisher.publish(List.of(EventSamples.merged(A, "AAA", START, START.plusSeconds(20))));
 
-            publisher.publish(List.of(building(A, 0), building(B, 0)));
-            assertEquals(1, notifications(listener));
+        var changed = store.changedAfter(0, 10);
 
-            publisher.heartbeat(status(0));
-            assertEquals(1, notifications(listener));
+        assertEquals(List.of(true, false), changed.stream().map(PageEvent::onPage).toList());
+        assertEquals(EventJson.readEvent(changed.get(0).json()).startedAt(), changed.get(0).startedAt());
+    }
 
-            publisher.publishTracked(List.of(tracked(building(A, 10))));
-            assertEquals(1, notifications(listener));
+    @Test
+    void aStalePublisherWritesNothing() {
+        var publisher = store.claim();
+        publisher.publish(List.of(building(A, 0)));
+        store.claim();
 
-            assertEquals(List.of(), publisher.publishTracked(List.of()));
-            assertEquals(List.of(), publisher.publish(List.of()));
-            store.claim();
-            assertThrows(StalePublisherException.class,
-                    () -> publisher.publish(List.of(building(A, 10))));
-            assertEquals(0, notifications(listener));
-            assertEquals(3, store.currentRevision());
-        }
+        assertThrows(StalePublisherException.class, () -> publisher.publish(List.of(building(A, 10))));
+
+        assertEquals(1, store.currentRevision());
     }
 
     @Test
@@ -480,8 +477,8 @@ class EventStoreTest {
 
         var ended = store.changedAfter(5, 50);
         assertEquals(Set.of(A, unreadable, newer), Set.copyOf(ids(ended)));
-        assertEquals(List.of(6L, 7L, 8L), ended.stream().map(StoredEvent::revision).toList());
-        for (StoredEvent stored : ended) {
+        assertEquals(List.of(6L, 7L, 8L), ended.stream().map(PageEvent::revision).toList());
+        for (PageEvent stored : ended) {
             Event event = EventJson.readEvent(stored.json());
             Event before = building(stored.id(), 0);
             // Every other field is as it was, so the page can read it as before.
@@ -558,14 +555,8 @@ class EventStoreTest {
                 List.of(new ExchangeStatus("binance", true)));
     }
 
-    private static List<UUID> ids(List<StoredEvent> events) {
-        return events.stream().map(StoredEvent::id).toList();
-    }
-
-    /** How many notifications arrive; waits long enough for a committed one to be delivered. */
-    private static int notifications(Connection listener) throws SQLException {
-        var received = listener.unwrap(PGConnection.class).getNotifications(500);
-        return received == null ? 0 : received.length;
+    private static List<UUID> ids(List<PageEvent> events) {
+        return events.stream().map(PageEvent::id).toList();
     }
 
     private String historyOffsets() throws SQLException {

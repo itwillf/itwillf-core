@@ -1,5 +1,6 @@
 package com.itwillf.web.live;
 
+import com.itwillf.core.feed.Changes;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -30,7 +31,7 @@ class EventsController {
         if (!feed.loaded()) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
         }
-        EventsReply reply = sinceRevision == null ? feed.latest(limit) : feed.since(sinceRevision);
+        Changes reply = sinceRevision == null ? feed.latest(limit) : feed.since(sinceRevision);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CACHE_CONTROL, "public, max-age=1")
                 .body(LiveMessages.reply(reply));

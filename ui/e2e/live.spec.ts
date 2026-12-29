@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Page, type WebSocketRoute } 
 import { randomUUID } from 'node:crypto'
 import type { LiveEvent, ScannerStatus } from '../src/live/types'
 
-// The database and the scanner status are shared: each test posts the status it needs
+// The events and the scanner status are shared: each test posts the status it needs
 // and uses a coin name of its own.
 
 /** A move that started just now, up 18% on 12x volume. */

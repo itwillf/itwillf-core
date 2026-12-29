@@ -35,25 +35,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: superfly/flyctl-actions/setup-flyctl@master
-      # Without a database the web app does not start, and Fly does not roll back a rolling deploy
-      # that fails, so the page could stay down. Uses only the names of the secrets.
-      - name: Check that the web app has its database
-        run: |
-          secrets=$(flyctl secrets list --app itwillf-web --json) || {
-            echo "::error::Cannot read the names of itwillf-web's secrets, so the web app is not deployed."
-            exit 1
-          }
-          found=0
-          jq -e 'any(.[]?; (.name // .Name) == "DATABASE_URL")' <<< "$secrets" > /dev/null 2>&1 || found=$?
-          if [ "$found" -eq 1 ]; then
-            echo "::error::itwillf-web has no DATABASE_URL secret, so the web app is not deployed. Attach the database (README, Deploy) and run this job again."
-            exit 1
-          elif [ "$found" -ne 0 ]; then
-            echo "::error::Cannot understand the list of itwillf-web's secrets, so the web app is not deployed."
-            exit 1
-          fi
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
       - run: flyctl deploy --config deploy/fly.web.toml --remote-only
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
