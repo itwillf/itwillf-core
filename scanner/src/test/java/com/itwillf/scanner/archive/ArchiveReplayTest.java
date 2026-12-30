@@ -379,6 +379,27 @@ class ArchiveReplayTest {
         assertFalse(requests.containsKey(bybitPath("QUIETUSDT", SECOND)), () -> "" + requests);
     }
 
+    /** For the same month there may be both a file of the month and files of its days. */
+    @Test
+    void aBybitFileOfAMonthCountsOnlyWithoutFilesOfItsDays() throws Exception {
+        LocalDate first = LocalDate.of(2026, 12, 1);
+        LocalDate fifth = first.plusDays(4);
+        for (LocalDate date : List.of(first, fifth)) {
+            putBybit("BTCUSDT", date, 0, -1);
+            putBybit("OLDUSDT", date.plusDays(1), 0, -1);
+        }
+        putBybit("NEWUSDT", fifth, LISTING, -1);
+        for (String month : List.of("NEWUSDT-2026-12", "OLDUSDT-2026-12", "OLDUSDT-2026-11")) {
+            files.put("/spot/" + month.substring(0, 7) + "/" + month + ".csv.gz", new byte[0]);
+        }
+
+        bybitDownload(0).run(first, first);
+        bybitDownload(0).run(fifth, fifth);
+
+        assertEquals(Map.of("BTCUSDT", 0, "OLDUSDT", 0), firstSeconds(first));
+        assertEquals(Map.of("BTCUSDT", 0, "OLDUSDT", 0, "NEWUSDT", LISTING), firstSeconds(fifth));
+    }
+
     private Map<String, Integer> firstSeconds(LocalDate date) throws IOException {
         Map<String, Integer> seconds = new TreeMap<>();
         try (ArchiveDay day = ArchiveDay.open(directory, "bybit", date)) {

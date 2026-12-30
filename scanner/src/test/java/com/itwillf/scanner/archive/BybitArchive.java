@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
@@ -37,7 +38,7 @@ final class BybitArchive implements ArchiveSource {
 
     private final URI archive;
     private final ArchiveFiles files;
-    /** The days with a file; for a month, its first day. */
+    /** The days with a file; for a month of which there is only one file, its first day. */
     private final Map<Instrument, NavigableSet<LocalDate>> days = new ConcurrentHashMap<>();
 
     /**
@@ -101,19 +102,27 @@ final class BybitArchive implements ArchiveSource {
         return names;
     }
 
+    /** A month has a file of its own beside those of its days, which alone tell when the pair traded. */
     private static NavigableSet<LocalDate> days(List<String> names) throws IOException {
         NavigableSet<LocalDate> days = new TreeSet<>();
+        Set<LocalDate> months = new HashSet<>();
         for (String name : names) {
             Optional<MatchResult> file = FILE.matcher(name).results().findFirst();
             if (file.isPresent()) {
                 String day = file.get().group(1);
                 try {
-                    days.add(LocalDate.parse(day != null ? day : file.get().group(2) + "-01"));
+                    if (day != null) {
+                        days.add(LocalDate.parse(day));
+                    } else {
+                        months.add(LocalDate.parse(file.get().group(2) + "-01"));
+                    }
                 } catch (DateTimeException e) {
                     throw new IOException("a file without a date: " + name, e);
                 }
             }
         }
+        months.removeIf(month -> !days.subSet(month, month.plusMonths(1)).isEmpty());
+        days.addAll(months);
         return days;
     }
 }
