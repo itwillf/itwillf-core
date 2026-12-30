@@ -7,16 +7,14 @@ import java.time.Instant;
 import javax.sql.DataSource;
 
 /**
- * Deletes what is older than its time, and the oldest bars if the database is too large. Events are
- * never deleted for space, and lose their memory soon after they end. Database failures are
- * {@link StoreException}s.
+ * Deletes bars that are older than their time, and the oldest ones if the database is too large.
+ * Events and their history are kept forever, to design trading strategies with. Events only lose
+ * their memory soon after they end. Database failures are {@link StoreException}s.
  */
 public final class Cleanup {
 
     static final Duration TEN_SECOND_BARS_KEPT = Duration.ofDays(3);
     private static final Duration MINUTE_BARS_KEPT = Duration.ofDays(30);
-    private static final Duration REVISIONS_KEPT = Duration.ofDays(30);
-    private static final Duration EVENTS_KEPT = Duration.ofDays(365);
     /** After its end. The scanner goes on with an event only within this time. */
     private static final Duration MEMORY_KEPT = Duration.ofHours(1);
 
@@ -34,10 +32,6 @@ public final class Cleanup {
     private final DataSource dataSource;
     private final long maxBytes;
 
-    /** How many rows were deleted. */
-    public record Result(int events, int revisions, int bars) {
-    }
-
     public Cleanup(DataSource dataSource) {
         this(dataSource, MAX_BYTES);
     }
@@ -47,19 +41,17 @@ public final class Cleanup {
         this.maxBytes = maxBytes;
     }
 
-    /** Each batch is a transaction of its own, so a failure keeps what was done before it. */
-    public Result run(Instant now) {
-        // Before the events, which would take their revisions with them uncounted.
-        int revisions = deleteBefore("event_revision", "at < ?", ROWS_PER_BATCH, now.minus(REVISIONS_KEPT));
-        int events = deleteBefore("event", "updated_at < ?", ROWS_PER_BATCH, now.minus(EVENTS_KEPT));
-        int bars = deleteBefore("bar_chunk", "bar_seconds = 10 and start_at < ?", BLOCKS_PER_BATCH,
-                now.minus(TEN_SECOND_BARS_KEPT))
-                + deleteBefore("bar_chunk", "bar_seconds = 60 and start_at < ?", BLOCKS_PER_BATCH,
-                now.minus(MINUTE_BARS_KEPT))
+    /**
+     * Returns how many blocks of bars were deleted. Each batch is a transaction of its own, so a
+     * failure keeps what was done before it.
+     */
+    public int run(Instant now) {
+        int deleted = deleteBars(10, now.minus(TEN_SECOND_BARS_KEPT))
+                + deleteBars(60, now.minus(MINUTE_BARS_KEPT))
                 + deleteBarsForSpace();
         // Last, so that its failure stops no delete: that would let the database grow.
         forgetMemory(now.minus(MEMORY_KEPT));
-        return new Result(events, revisions, bars);
+        return deleted;
     }
 
     /** It can be 10 kB an event. No reader sees it, so the revision stays. */
@@ -70,11 +62,10 @@ public final class Cleanup {
                 statement -> Publisher.setInstant(statement, 1, endedBefore));
     }
 
-    private int deleteBefore(String table, String condition, int batch, Instant before) {
-        // By ctid, so that a row that changes in the meantime is left for the next run.
-        return inBatches("delete from " + table + " where ctid = any(array(select ctid from " + table
-                + " where " + condition + " limit " + batch + "))", batch,
-                statement -> Publisher.setInstant(statement, 1, before));
+    private int deleteBars(int barSeconds, Instant before) {
+        return inBatches("delete from bar_chunk where ctid = any(array(select ctid from bar_chunk"
+                + " where bar_seconds = " + barSeconds + " and start_at < ? limit " + BLOCKS_PER_BATCH + "))",
+                BLOCKS_PER_BATCH, statement -> Publisher.setInstant(statement, 1, before));
     }
 
     /**

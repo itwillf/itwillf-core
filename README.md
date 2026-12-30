@@ -65,6 +65,9 @@ missing. That takes a few minutes with an empty database, and seconds after a re
 that decide what is unusual are in `scanner/src/main/resources/application.yml` under
 `itwillf.detection`; one of them can be replaced with, for example, `--itwillf.detection.page-bar=7`.
 
+Events and their history, a line for each change of phase and at least one a minute while something
+changes, are never deleted.
+
 The scanner does not create the tables itself. Do that first, and again after a change to the
 schema:
 

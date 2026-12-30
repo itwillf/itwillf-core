@@ -274,8 +274,8 @@ The page is public from the first release that has real detections (section 12).
 
 | Table | Purpose | Kept |
 | --- | --- | --- |
-| `event` | latest state of each event, indexed by revision; its `memory` column holds what the scanner needs to go on with the event after a restart, and is never published | 1 year; `memory` is cleared an hour after the event ends, or at once if it ends because no scanner can go on with it |
-| `event_revision` | phase and level changes, plus one sample a minute, for update history and tuning | 30 days |
+| `event` | latest state of each event, indexed by revision; its `memory` column holds what the scanner needs to go on with the event after a restart, and is never published | forever; `memory` is cleared an hour after the event ends, or at once if it ends because no scanner can go on with it |
+| `event_revision` | phase and level changes, plus one sample a minute, for update history, tuning and designing trading strategies | forever |
 | `telegram_message` | one row per message: event id and revision (unique together), state, message id | 1 year |
 | `bar_chunk` | price and volume history | 10 s bars 3 days, 1 min bars 30 days |
 | `coin_link` | coin identity decisions | forever |
@@ -286,7 +286,8 @@ The page is public from the first release that has real detections (section 12).
 
 Rows are unique by exchange, resolution and start, and inserting twice is harmless. The database is Fly Managed Postgres in `fra`, on the [Developer plan](https://docs.fly.io/postgres): 256 MB of memory, at most 5 GB of storage and 20 connections, with failover and a daily backup. This shapes the design:
 
-- Expected use is about 2–3 GB. A cleanup job deletes the oldest bars first if the database passes 3.5 GB, and never deletes events for space.
+- Expected use is about 2–3 GB. A cleanup job deletes the oldest bars first if the database passes 3.5 GB, and never deletes events.
+- Events and their history are kept forever, so that a trading strategy can be designed against them (decided 2026-12-30). At about 100 events a day of half an hour each, that is an estimated 1.5–2 GB a year, nearly all of it history. After about two years it would push out bars, so it needs a smaller form or a larger plan before then.
 - Connections are budgeted: at most 3 per scanner. The web app uses none.
 - There is no point-in-time restore. Losing the database could lose up to a day of event history. Bars are backfilled again from the exchanges.
 - The plan pauses only when nothing is connected, which never happens here.

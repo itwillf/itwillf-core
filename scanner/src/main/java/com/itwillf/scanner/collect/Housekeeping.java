@@ -15,7 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Rolls minutes up into hours and then deletes old rows, once an hour. The first round comes a
+ * Rolls minutes up into hours and then deletes old bars, once an hour. The first round comes a
  * minute after the start, so that frequent deploys do not put this off.
  */
 final class Housekeeping implements AutoCloseable {
@@ -46,7 +46,8 @@ final class Housekeeping implements AutoCloseable {
     /** One round. Rolls up first, because the cleanup deletes minutes. */
     void run() {
         attempt("roll up price history", () -> store.rollUp(exchange, clock.instant()));
-        attempt("delete old rows", () -> log.info("Deleted old rows: {}", cleanup.run(clock.instant())));
+        attempt("delete old price history",
+                () -> log.info("Deleted {} old blocks of price history", cleanup.run(clock.instant())));
     }
 
     /** Nothing thrown may get out, or the timer would never run again. */
