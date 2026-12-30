@@ -1815,6 +1815,50 @@ class EventBookTest {
         assertEquals(at(11), lastEvent().alertedAt());
     }
 
+    /** Too little may trade there for a detection. */
+    @Test
+    void aMoveIsNotAloneIfThePriceFollowsOnTheOtherExchange() {
+        // The least move that counts within 10 s is 1%.
+        assertEquals(Level.ALERT, aloneOnBybit(0.1, 101));
+        assertEquals(Level.MOVE, aloneOnBybit(0.1, 100.99));
+        assertEquals(Level.MOVE, aloneOnBybit(0.1, 90));
+        assertEquals(Level.ALERT, aloneOnBybit(-0.1, 99));
+        assertEquals(Level.MOVE, aloneOnBybit(-0.1, 99.01));
+        assertEquals(Level.MOVE, aloneOnBybit(-0.1, 110));
+    }
+
+    @Test
+    void onlyAMoveInTheSameWindowCounts() {
+        alsoOnBybit();
+        join("XYZ");
+        prices.set(XYZ, ms(10), 105);
+        bybit.set(ON_BYBIT, ms(20), 110);
+        second(20, move(ON_BYBIT, 20, 0.1, 30));
+        assertEquals(Level.MOVE, lastEvent().level());
+    }
+
+    @Test
+    void anUnknownPriceBeforeShowsNoMove() {
+        alsoOnBybit();
+        join("XYZ");
+        prices.unknown(XYZ, ms(9), ms(10));
+        bybit.set(ON_BYBIT, ms(20), 110);
+        second(20, 105, move(ON_BYBIT, 20, 0.1, 30));
+        assertEquals(Level.MOVE, lastEvent().level());
+    }
+
+    /** What an event becomes that only Bybit detects, while Binance's price goes from 100 to this. */
+    private Level aloneOnBybit(double change, double price) {
+        book = newBook(1);
+        reports.clear();
+        alsoOnBybit();
+        join("XYZ");
+        bybit.set(ON_BYBIT, ms(10), 100 * (1 + change));
+        second(10, price, move(ON_BYBIT, 10, change, 30));
+        assertEquals(1, events().size());
+        return lastEvent().level();
+    }
+
     @Test
     void aMoveIsNotAloneWhereTheOtherExchangeSaysNothing() {
         alsoOnBybit();

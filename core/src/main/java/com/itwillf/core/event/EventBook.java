@@ -35,6 +35,7 @@ public final class EventBook {
             Comparator.comparingLong(CoinEvent::startMs).thenComparingLong(CoinEvent::detectedMs);
     /** An exchange that was last heard of longer ago may be down, though nobody has noticed. */
     private static final long HEARD_MS = 15_000;
+    private static final long SECOND_MS = 1_000;
 
     private final DetectionSettings settings;
     private final Coins coins;
@@ -161,12 +162,24 @@ public final class EventBook {
 
     /**
      * Whether the price moves on this exchange only, though the coin is liquid on another one, where
-     * a move would be found.
+     * a move would be found. It moves there too if there is a detection, or if the price alone went
+     * far enough in the same window: a thin pair may follow with too little trade for a detection.
      */
     private boolean isAlone(Detection detection, String coin, Prices prices) {
-        return detection.price() && confirming(detection).isEmpty()
-                && coins.liquidElsewhere(coin, detection.pair().exchange(), prices::canDetect,
-                        nowMs - HEARD_MS, nowMs, prices) != null;
+        if (!detection.price() || confirming(detection).isPresent()) {
+            return false;
+        }
+        Instrument other = coins.liquidElsewhere(coin, detection.pair().exchange(), prices::canDetect,
+                nowMs - HEARD_MS, nowMs, prices);
+        return other != null && !follows(other, detection, prices);
+    }
+
+    /** False if its price at the start of the window is unknown. */
+    private boolean follows(Instrument other, Detection detection, Prices prices) {
+        double before = prices.priceAt(other,
+                detection.atMs() - detection.windowSeconds() * SECOND_MS);
+        double change = prices.price(other) / before - 1;
+        return (detection.change() < 0 ? -change : change) >= minMove(detection);
     }
 
     private void handle(Detection detection, Prices prices) {
