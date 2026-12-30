@@ -12,6 +12,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /** Which coin a pair or an event is about, and where else that coin trades. */
 final class Coins {
@@ -66,6 +67,11 @@ final class Coins {
         return identity.key(listing);
     }
 
+    /** Whether every exchange that may have another coin of that name was heard. */
+    boolean isNameKnown(Listing listing) {
+        return identity.isNameKnown(listing);
+    }
+
     String name(Listing listing) {
         return identity.name(listing);
     }
@@ -81,16 +87,18 @@ final class Coins {
     }
 
     /**
-     * The coin's largest liquid dollar pair on any exchange but this one whose price is known, and
-     * was at a second after {@code afterMs}. An exchange that has fallen silent keeps its last
-     * price until somebody notices. Null if there is none.
+     * The coin's largest liquid dollar pair on any exchange but this one that is fit and whose price
+     * is known, and was at a second after {@code afterMs}. An exchange that has fallen silent keeps
+     * its last price until somebody notices. Null if there is none.
      */
-    Instrument liquidElsewhere(String key, String exchange, long afterMs, long nowMs, Prices prices) {
+    Instrument liquidElsewhere(String key, String exchange, Predicate<Instrument> isFit,
+                               long afterMs, long nowMs, Prices prices) {
         return prices.pairsOf(key).stream()
                 .filter(pair -> !pair.exchange().equals(exchange)
                         && tables.get(pair.exchange()).dollars().contains(pair.quote())
                         && prices.dayVolume(pair) >= minDayVolumeUsd
                         && prices.price(pair) > 0
+                        && isFit.test(pair)
                         && isKnownAfter(pair, afterMs, nowMs, prices))
                 .min(Comparator.comparingDouble(prices::dayVolume).reversed()
                         .thenComparing(Coins::keyOf))

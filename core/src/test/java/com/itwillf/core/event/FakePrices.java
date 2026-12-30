@@ -20,6 +20,10 @@ final class FakePrices implements Prices {
     final Set<String> listed = new HashSet<>();
     /** Of the past day. A pair that is not in it traded a million. */
     final Map<Instrument, Double> dayVolumes = new HashMap<>();
+    /** Pairs that are not evaluated. */
+    final Set<Instrument> notReady = new HashSet<>();
+    /** Pairs that are, but without a whole window. */
+    final Set<Instrument> blind = new HashSet<>();
     /** Share of the volume that takers bought. */
     double buyShare = BUY_SHARE;
     private final Map<Instrument, Path> paths = new HashMap<>();
@@ -108,6 +112,16 @@ final class FakePrices implements Prices {
     @Override
     public double dayVolume(Instrument pair) {
         return coins.containsKey(pair) ? dayVolumes.getOrDefault(pair, 1_000_000.0) : Double.NaN;
+    }
+
+    @Override
+    public boolean isEvaluated(Instrument pair) {
+        return coins.containsKey(pair) && !notReady.contains(pair);
+    }
+
+    @Override
+    public boolean canDetect(Instrument pair) {
+        return isEvaluated(pair) && !blind.contains(pair);
     }
 
     @Override

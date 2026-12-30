@@ -78,8 +78,8 @@ class EventBookTest {
     }
 
     private Prices allPrices() {
-        return new AllPrices(Map.of("binance", new Source(prices, BINANCE_COINS),
-                "bybit", new Source(bybit, BYBIT_COINS)), identity);
+        return new AllPrices(Map.of("binance", new Source(prices, BINANCE_COINS, true),
+                "bybit", new Source(bybit, BYBIT_COINS, true)), identity);
     }
 
     @BeforeEach
@@ -1827,6 +1827,12 @@ class EventBookTest {
         prices.behind(XYZ, 20_000);
         assertAlertOnBybit("silent, but nobody has noticed");
         prices.behind(XYZ, 0);
+        prices.notReady.add(XYZ);
+        assertAlertOnBybit("not evaluated");
+        prices.notReady.clear();
+        prices.blind.add(XYZ);
+        assertAlertOnBybit("nothing would be found there");
+        prices.blind.clear();
         prices.unknown(XYZ, ms(0), ms(10));
         assertAlertOnBybit("unknown");
     }

@@ -290,6 +290,17 @@ final class WatchedPair {
                 && (from * SECOND_MS >= firstTradedMs || !isYoung((second + 1) * SECOND_MS));
     }
 
+    /** Whether the shortest window that ends now is whole and has a normal. */
+    boolean hasShortestWindow() {
+        int shortest = 0;
+        for (int i = 1; i < windows.size(); i++) {
+            if (windows.get(i).seconds() < windows.get(shortest).seconds()) {
+                shortest = i;
+            }
+        }
+        return isWhole(shortest, seconds.last()) && normal(shortest) != null;
+    }
+
     /** In the quote currency; NaN if the window is not whole or nothing ever traded. */
     double change(int window, long second) {
         return isWhole(window, second)

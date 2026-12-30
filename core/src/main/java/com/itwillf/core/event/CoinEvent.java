@@ -178,7 +178,9 @@ final class CoinEvent {
             return;
         }
         String now = coins.name(listing);
-        if (!now.equals(name)) {
+        // After a restart, "XYZ (Bybit)" does not become "XYZ" before the other exchange was heard.
+        boolean isTooEarly = name.startsWith(now + " (") && !coins.isNameKnown(listing);
+        if (!now.equals(name) && !isTooEarly) {
             headline = Wording.renamed(headline, name, now);
             name = now;
         }
@@ -220,7 +222,8 @@ final class CoinEvent {
             return false;
         }
         // Newer than the lead's last price, or two silent exchanges would take turns.
-        Instrument other = coins.liquidElsewhere(key, leadExchange(), lead.readMs(), nowMs, prices);
+        Instrument other = coins.liquidElsewhere(key, leadExchange(), prices::isEvaluated,
+                lead.readMs(), nowMs, prices);
         if (other == null) {
             return false;
         }

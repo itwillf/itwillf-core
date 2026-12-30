@@ -35,8 +35,8 @@ class AllPricesTest {
     private final CoinIdentity identity = new CoinIdentity(List.of("binance", "bybit"),
             new CoinRules(Set.of(), Set.of()));
     private final AllPrices prices = new AllPrices(Map.of(
-            "binance", new Source(binance, table(Map.of("1000CAT", new Rename("CAT", 1_000)))),
-            "bybit", new Source(bybit, table(Map.of()))), identity);
+            "binance", new Source(binance, table(Map.of("1000CAT", new Rename("CAT", 1_000))), true),
+            "bybit", new Source(bybit, table(Map.of()), true)), identity);
 
     private static CoinTable table(Map<String, Rename> renames) {
         return new CoinTable(Set.of("USDT"), Set.of(), Set.of(), Map.of(), renames);
@@ -100,6 +100,24 @@ class AllPricesTest {
         binance.unknown(THOUSAND, NOW - 1_000, NOW);
         assertSame(CAT, prices.liquid().get("CAT"));
         assertTrue(prices.liquid().containsKey("CAT"));
+    }
+
+    @Test
+    void anExchangeThatIsNotInUseOnlyShowsItsPrices() {
+        join();
+        assertTrue(prices.isEvaluated(CAT) && prices.canDetect(CAT));
+        AllPrices some = new AllPrices(Map.of(
+                "binance", new Source(binance, table(Map.of("1000CAT", new Rename("CAT", 1_000))), true),
+                "bybit", new Source(bybit, table(Map.of()), false)), identity);
+        bybit.dayVolumes.put(CAT, 2_000_000.0);
+
+        assertEquals(0.0051, some.price(CAT), 1e-12);
+        assertEquals(0.0051, some.priceAt(CAT, NOW), 1e-12);
+        assertEquals(1_000, some.volume(CAT, NOW - 1_000, NOW), 1e-9);
+        assertEquals(Set.of(THOUSAND, CAT, CAT_BTC), some.pairsOf("CAT"));
+        assertSame(THOUSAND, some.liquid().get("CAT"));
+        assertFalse(some.isEvaluated(CAT) || some.canDetect(CAT));
+        assertTrue(some.isEvaluated(THOUSAND) && some.canDetect(THOUSAND));
     }
 
     @Test

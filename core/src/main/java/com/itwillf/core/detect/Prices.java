@@ -29,6 +29,15 @@ public interface Prices {
     /** What it traded in the past 24 hours, or since its listing if that is less. */
     double dayVolume(Instrument pair);
 
+    /**
+     * Whether the pair is watched and has its history, so that it is looked at every second. Its
+     * price may be known without that.
+     */
+    boolean isEvaluated(Instrument pair);
+
+    /** Whether a move of it would be found now: it is evaluated, and its shortest window is usable. */
+    boolean canDetect(Instrument pair);
+
     /** The pairs watched now. */
     Set<Instrument> pairsOf(String coin);
 

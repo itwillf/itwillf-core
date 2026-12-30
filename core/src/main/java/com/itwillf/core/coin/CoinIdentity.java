@@ -31,6 +31,8 @@ public final class CoinIdentity {
     private Map<Pair, Run> runs = new HashMap<>();
     /** By ticker, the exchanges that listed it at the latest check. */
     private Map<String, Map<String, Quote>> listed = Map.of();
+    /** The exchanges that had any listing since the start. */
+    private final Set<String> seen = new HashSet<>();
     /** What was asked for since links or listings last changed. */
     private final Map<Listing, String> keys = new HashMap<>();
     private final Map<Listing, String> names = new HashMap<>();
@@ -55,6 +57,7 @@ public final class CoinIdentity {
                 .computeIfAbsent(listing.ticker(), ticker -> new TreeMap<>())
                 .put(listing.exchange(), quote));
         listed = byTicker;
+        listings.keySet().forEach(listing -> seen.add(listing.exchange()));
 
         List<CoinLink> joined = new ArrayList<>();
         Map<Pair, Run> going = new HashMap<>();
@@ -111,6 +114,12 @@ public final class CoinIdentity {
     /** "XYZ", or "XYZ (Bybit)" while another exchange lists a different XYZ. */
     public String name(Listing listing) {
         return names.computeIfAbsent(listing, this::newName);
+    }
+
+    /** False while an exchange that may list another XYZ has not been seen since the start. */
+    public boolean isNameKnown(Listing listing) {
+        return exchanges.stream().allMatch(other -> seen.contains(other)
+                || same(listing.ticker(), listing.exchange(), other));
     }
 
     private String newKey(Listing listing) {

@@ -21,9 +21,9 @@ import com.itwillf.store.EventStore;
 import com.zaxxer.hikari.HikariDataSource;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -118,7 +118,7 @@ class CollectorConfiguration {
         LiveWatch liveWatch(DetectionProperties detection, EventPublisher publisher) {
             CoinsFile.Coins coins = CoinsFile.read(Set.of(BINANCE));
             return new LiveWatch(new MarketWatch(
-                    new TreeMap<>(Map.of(BINANCE, coins.byExchange().get(BINANCE))),
+                    new LinkedHashMap<>(Map.of(BINANCE, coins.byExchange().get(BINANCE))),
                     new CoinRules(coins.joined(), coins.separate()), detection.settings(),
                     UUID::randomUUID, publisher::changed, link -> { }, found -> { }));
         }

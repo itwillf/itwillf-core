@@ -35,8 +35,13 @@ public final class AllPrices implements Prices {
     private final Map<String, Set<Instrument>> pairs = new HashMap<>();
     private final Map<String, Instrument> liquid = new Liquid();
 
-    /** One exchange. Its prices name a coin by its base there, as in 1000CAT. */
-    public record Source(Prices prices, CoinTable coins) {
+    /**
+     * One exchange. Its prices name a coin by its base there, as in 1000CAT.
+     *
+     * @param isInUse false while the exchange makes no detections yet. Then its prices can be read,
+     *                but none of its pairs counts as evaluated, as liquid or as part of the market
+     */
+    public record Source(Prices prices, CoinTable coins, boolean isInUse) {
     }
 
     public AllPrices(Map<String, Source> byExchange, CoinIdentity identity) {
@@ -69,6 +74,18 @@ public final class AllPrices implements Prices {
     @Override
     public double dayVolume(Instrument pair) {
         return sourceOf(pair).prices().dayVolume(pair);
+    }
+
+    @Override
+    public boolean isEvaluated(Instrument pair) {
+        Source source = sourceOf(pair);
+        return source.isInUse() && source.prices().isEvaluated(pair);
+    }
+
+    @Override
+    public boolean canDetect(Instrument pair) {
+        Source source = sourceOf(pair);
+        return source.isInUse() && source.prices().canDetect(pair);
     }
 
     @Override
@@ -120,6 +137,9 @@ public final class AllPrices implements Prices {
         Map<String, List<Instrument>> newLiquid = new HashMap<>();
         Set<String> newCrypto = new HashSet<>();
         byExchange.forEach((exchange, source) -> {
+            if (!source.isInUse()) {
+                return;
+            }
             seen.get(exchange).forEach((base, pair) ->
                     newLiquid.computeIfAbsent(key(exchange, source, base), key -> new ArrayList<>(1))
                             .add(pair));

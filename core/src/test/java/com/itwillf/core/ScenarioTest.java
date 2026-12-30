@@ -38,6 +38,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -505,7 +506,87 @@ class ScenarioTest {
         }
 
         assertEquals(List.of(new Story("C7", UP, ALERT, PEAKING, QUIET)), exchange.stories());
-        assertEquals(exchange.reports, both.reports);
+        // What is remembered for a restart may have the start prices of Bybit's pairs too.
+        assertEquals(exchange.reports.stream().map(TrackedEvent::event).toList(),
+                both.reports.stream().map(TrackedEvent::event).toList());
+    }
+
+    /** The pump goes on all the time, so there is something to detect once Bybit is ready. */
+    @Test
+    void aPumpGoesOnThroughARestartThoughItsExchangeIsReadyLater() {
+        for (int seconds : List.of(120, 400)) {
+            TestExchange each = new TestExchange().withBybit();
+            each.trading.remove(coin(9));
+            each.open();
+            each.bybit.move(onBybit(coin(9)), 0.6, 600);
+            each.bybit.volume(onBybit(coin(9)), 15, 600);
+            each.run(60);
+            each.unready(BYBIT).restartScanner(5);
+            each.run(seconds);
+            each.warmUp(BYBIT);
+            each.run(UNTIL_OVER);
+
+            assertEquals(1, each.stories().size(), () -> seconds + " s: " + each.stories());
+            assertEquals(ALERT, each.stories().getFirst().level());
+            assertEquals(1, each.reports.stream().map(r -> r.event().alertedAt())
+                    .filter(Objects::nonNull).distinct().count());
+            assertTrue(each.reports.stream().noneMatch(r -> r.event().dataInterrupted()),
+                    () -> seconds + " s");
+            assertEquals(60, each.onlyEvent().peakPriceChangePct(), 5);
+        }
+    }
+
+    @Test
+    void anEventIsInterruptedIfAnExchangeThatIsNotReadyDeliversNothing() {
+        exchange.withBybit();
+        trading.remove(coin(9));
+        exchange.open();
+        exchange.bybit.move(onBybit(coin(9)), 0.1, 60);
+        exchange.bybit.volume(onBybit(coin(9)), 15, 60);
+        exchange.run(60);
+        exchange.unready(BYBIT).restartScanner(5);
+        exchange.run(30);
+        assertFalse(exchange.onlyEvent().dataInterrupted());
+        exchange.disconnect(ON_BYBIT);
+        exchange.run(10);
+        assertTrue(exchange.onlyEvent().dataInterrupted());
+        exchange.run(UNTIL_OVER);
+
+        assertEquals(DATA_LOST, exchange.stories().getFirst().end());
+    }
+
+    @Test
+    void aPairThatIsNotReadyHoldsBackNoAlertOnTheOtherExchange() {
+        TestExchange both = new TestExchange().withBybit().joined(coins(1, 20))
+                .unready(onBybit(COIN));
+        for (TestExchange each : List.of(exchange, both)) {
+            each.open();
+            // By then its volume makes it liquid on Bybit too.
+            each.run(700);
+            pump(each, COIN);
+            each.run(UNTIL_OVER);
+        }
+
+        assertEquals(List.of(new Story("C7", UP, ALERT, PEAKING, QUIET)), both.stories());
+        assertEquals(exchange.onlyEvent().alertedAt(), both.onlyEvent().alertedAt());
+    }
+
+    @Test
+    void aRestartRenamesNothingWhileTheOtherExchangeIsDown() {
+        Instrument one = coin(1);
+        exchange.withBybit();
+        exchange.bybit.add(onBybit(one), 40, VOLUME / 2);
+        exchange.open();
+        pump(exchange, one);
+        assertEquals(Set.of("C1 (Binance)"), names());
+        exchange.unready(BYBIT).disconnect(ON_BYBIT);
+        exchange.restartWithout(ON_BYBIT);
+        exchange.run(100);
+        exchange.reconnect(ON_BYBIT);
+        exchange.run(UNTIL_OVER);
+
+        assertEquals(Set.of("C1 (Binance)"), names());
+        assertEquals(1, exchange.stories().size());
     }
 
     @Test

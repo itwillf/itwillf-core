@@ -9,7 +9,6 @@ import com.itwillf.core.detect.CoinTable;
 import com.itwillf.core.detect.Detection;
 import com.itwillf.core.detect.DetectionSettings;
 import com.itwillf.core.detect.Detector;
-import com.itwillf.core.detect.Prices;
 import com.itwillf.core.event.AllPrices;
 import com.itwillf.core.event.EventBook;
 import com.itwillf.core.event.TrackedEvent;
@@ -34,8 +33,9 @@ import java.util.function.Supplier;
  * and tests all run this. Time comes from the seconds themselves. Not thread-safe: everything runs
  * on one thread.
  *
- * <p>An exchange that is not ready changes nothing on the others, except that its tickers are
- * compared with theirs already. That decides what coins are called.
+ * <p>An exchange that is not ready changes no event of the others, except that its tickers are
+ * compared with theirs already. That decides what coins are called. Its own events from before a
+ * restart go on.
  */
 public final class MarketWatch {
 
@@ -46,8 +46,6 @@ public final class MarketWatch {
 
     /** In order. */
     private final Map<String, Exchange> exchanges = new LinkedHashMap<>();
-    /** Of an exchange about which nothing is known. */
-    private final Prices noPrices;
     private final CoinIdentity identity;
     private final EventBook events;
     private final Consumer<TrackedEvent> changed;
@@ -97,10 +95,9 @@ public final class MarketWatch {
             exchanges.put(entry.getKey(), new Exchange(detector, entry.getValue()));
             first = first == null ? detector : first;
         }
-        noPrices = new Detector(settings, coins.firstEntry().getValue(), null).prices();
         identity = new CoinIdentity(List.copyOf(coins.keySet()), rules);
         events = new EventBook(settings, identity, coins, ids);
-        prices = pricesOfThoseInUse();
+        prices = allPrices();
         this.changed = changed;
         this.joined = joined;
         this.detected = detected;
@@ -131,13 +128,12 @@ public final class MarketWatch {
             exchange.detector.ready(pairs);
             exchange.isReady = true;
         });
-        prices = pricesOfThoseInUse();
+        prices = allPrices();
     }
 
     /**
      * Goes on with these events and joined coins after a restart. To be called before any pair is
-     * ready, but when the exchanges have delivered seconds: a coin is called "XYZ (Bybit)" only if
-     * another exchange is known to have an XYZ.
+     * ready.
      */
     public void resume(List<TrackedEvent> recent, List<CoinLink> links) {
         identity.load(links);
@@ -168,13 +164,14 @@ public final class MarketWatch {
     }
 
     /**
-     * An exchange that is not ready makes no detections. If its prices counted, a coin that moves on
-     * both would look as if it moved on the other one alone.
+     * An exchange that is not ready makes no detections. If its pairs counted, a coin that moves on
+     * both would look as if it moved on the other one alone. But its open events go on with its
+     * prices.
      */
-    private AllPrices pricesOfThoseInUse() {
+    private AllPrices allPrices() {
         Map<String, AllPrices.Source> sources = new LinkedHashMap<>();
         exchanges.forEach((name, exchange) -> sources.put(name, new AllPrices.Source(
-                exchange.isInUse() ? exchange.detector.prices() : noPrices, exchange.coins)));
+                exchange.detector.prices(), exchange.coins, exchange.isInUse())));
         return new AllPrices(sources, identity);
     }
 

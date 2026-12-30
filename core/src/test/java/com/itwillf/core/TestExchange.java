@@ -91,6 +91,10 @@ final class TestExchange {
     private int unknownSeconds;
     /** Exchanges that are warmed up later, or never. */
     private final Set<String> unready = new HashSet<>();
+    /** The same for single pairs. */
+    private final Set<Instrument> unreadyPairs = new HashSet<>();
+
+    private int withoutConnection = -1;
 
     /** Those of Binance. */
     SecondBars bars;
@@ -147,6 +151,12 @@ final class TestExchange {
         return this;
     }
 
+    /** Its exchange is warmed up without it. */
+    TestExchange unready(Instrument pair) {
+        unreadyPairs.add(pair);
+        return this;
+    }
+
     TestExchange onConnection(int connection, Collection<Instrument> pairs) {
         pairs.forEach(pair -> connections.put(pair, connection));
         return this;
@@ -178,8 +188,11 @@ final class TestExchange {
                 () -> new UUID(0, ++lastId), reports::add, links::add, detection -> { });
         bars = bars(BINANCE);
         bybitBars = coins.containsKey(BYBIT) ? bars(BYBIT) : null;
-        byConnection().forEach((connection, pairs) ->
-                barsOf(connection).covered(connection, pairs, trading.nowMs()));
+        byConnection().forEach((connection, pairs) -> {
+            if (connection != withoutConnection) {
+                barsOf(connection).covered(connection, pairs, trading.nowMs());
+            }
+        });
         List.copyOf(stored).stream().filter(chunk -> !unready.contains(chunk.exchange()))
                 .forEach(watch::history);
     }
@@ -215,7 +228,8 @@ final class TestExchange {
     }
 
     private Map<Instrument, OptionalLong> notNew() {
-        return pairs().filter(pair -> !unready.contains(pair.exchange()))
+        return pairs().filter(pair -> !unready.contains(pair.exchange())
+                        && !unreadyPairs.contains(pair))
                 .collect(Collectors.toMap(pair -> pair, pair -> OptionalLong.empty()));
     }
 
@@ -296,6 +310,12 @@ final class TestExchange {
     /** A new scanner takes over from the stored bars and events. */
     void restartScanner() {
         restartScanner(0);
+    }
+
+    /** The new scanner cannot reach the exchange of this connection. */
+    void restartWithout(int connection) {
+        withoutConnection = connection;
+        restartScanner();
     }
 
     /** @param seconds how long it collects before it is warmed up and goes on with the events */

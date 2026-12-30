@@ -106,6 +106,17 @@ final class DollarPrices implements Prices {
     }
 
     @Override
+    public boolean isEvaluated(Instrument instrument) {
+        WatchedPair pair = watched(instrument);
+        return pair != null && pair.isReady();
+    }
+
+    @Override
+    public boolean canDetect(Instrument instrument) {
+        return isEvaluated(instrument) && watched(instrument).hasShortestWindow();
+    }
+
+    @Override
     public boolean isNew(String coin) {
         return !byCoin.isEmpty() && pairsOf(coin).stream().map(this::watched).filter(Objects::nonNull)
                 .allMatch(pair -> pair.isYoung((pair.seconds.last() + 1) * SECOND_MS));

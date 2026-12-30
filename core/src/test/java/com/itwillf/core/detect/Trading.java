@@ -109,7 +109,10 @@ public final class Trading {
         return trades;
     }
 
-    /** 10 s bars of these pairs, which are of one exchange, for the minutes before now, as usual as the trades to come. */
+    /**
+     * 10 s bars of these pairs, which are of one exchange, for the minutes before now, as usual as
+     * the trades to come.
+     */
     public List<BarChunk> history(Collection<Instrument> pairs, int minutes) {
         String exchange = pairs.iterator().next().exchange();
         List<Map<Instrument, Bar[]>> blocks = new ArrayList<>();

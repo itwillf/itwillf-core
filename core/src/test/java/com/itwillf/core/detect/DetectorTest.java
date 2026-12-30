@@ -64,6 +64,32 @@ class DetectorTest {
         assertEquals(new Quote(0.007, second), detector.quotes().get("CAT"));
     }
 
+    @Test
+    void aMoveCanBeDetectedOnceTheShortestWindowIsWhole() {
+        Prices prices = floor.detector.prices();
+        floor.run(60);
+        assertFalse(prices.isEvaluated(COIN) || prices.canDetect(COIN), "not ready");
+
+        floor.open();
+        assertTrue(prices.isEvaluated(COIN) && prices.canDetect(COIN));
+
+        floor.unknown.add(COIN);
+        floor.run(1);
+        floor.unknown.clear();
+        floor.run(9);
+        assertTrue(prices.isEvaluated(COIN));
+        assertFalse(prices.canDetect(COIN), "a second is missing");
+        floor.run(1);
+        assertTrue(prices.canDetect(COIN));
+
+        trading.add(NEW, 1, VOLUME);
+        floor.ready(Set.of(NEW));
+        floor.run(20);
+        assertTrue(prices.isEvaluated(NEW));
+        assertFalse(prices.canDetect(NEW), "nothing is normal for it");
+        assertFalse(prices.isEvaluated(pair("NONE", "USDT")));
+    }
+
     private static Bar bar(double price, double volume) {
         return new Bar(price, price, price, price, volume, volume, 1);
     }

@@ -87,7 +87,7 @@ class StoredBeforeTest {
 
         book.resume(List.of(new TrackedEvent(stored, memory)));
         TrackedEvent report = book.second(T0 + 12_000, List.of(), new AllPrices(
-                Map.of("binance", new Source(new OnePair(pair, T0 + 12_000), coins)), identity))
+                Map.of("binance", new Source(new OnePair(pair, T0 + 12_000), coins, true)), identity))
                 .getFirst();
 
         assertEquals(stored.id(), report.event().id());
@@ -126,6 +126,16 @@ class StoredBeforeTest {
         @Override
         public double dayVolume(Instrument of) {
             return 1_000_000;
+        }
+
+        @Override
+        public boolean isEvaluated(Instrument of) {
+            return true;
+        }
+
+        @Override
+        public boolean canDetect(Instrument of) {
+            return true;
         }
 
         @Override

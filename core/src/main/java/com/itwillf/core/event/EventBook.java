@@ -159,11 +159,14 @@ public final class EventBook {
         return recentMoves.confirming(detection, coins.elsewhere(coins.listingOf(detection)));
     }
 
-    /** Whether the price moves on this exchange only, though the coin is liquid on another one. */
+    /**
+     * Whether the price moves on this exchange only, though the coin is liquid on another one, where
+     * a move would be found.
+     */
     private boolean isAlone(Detection detection, String coin, Prices prices) {
         return detection.price() && confirming(detection).isEmpty()
-                && coins.liquidElsewhere(coin, detection.pair().exchange(), nowMs - HEARD_MS, nowMs,
-                        prices) != null;
+                && coins.liquidElsewhere(coin, detection.pair().exchange(), prices::canDetect,
+                        nowMs - HEARD_MS, nowMs, prices) != null;
     }
 
     private void handle(Detection detection, Prices prices) {
