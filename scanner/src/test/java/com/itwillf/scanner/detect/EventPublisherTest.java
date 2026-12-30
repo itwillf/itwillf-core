@@ -256,6 +256,15 @@ class EventPublisherTest {
         assertEquals(List.of(link("ABC"), link("XYZ")), store.coinLinks());
     }
 
+    @Test
+    void warnsOnceIfTooManyLinksWait(CapturedOutput output) {
+        for (int i = 0; i < 10_003; i++) {
+            publisher.joined(link("C" + i));
+        }
+        assertEquals(1, count(output, "Too many joined coins wait"));
+        assertEquals(0, count(output, "C10000 is the same coin"));
+    }
+
     /** PostgreSQL stores no zero characters. */
     @Test
     void aLinkThatTheDatabaseRejectsHarmsNoOther(CapturedOutput output) {

@@ -116,6 +116,12 @@ test('two pairs on one exchange are told apart in the link text and label', () =
   expect(html).toContain('>Bybit</a>')
 })
 
+test('only the name of its own exchange is taken off a coin', () => {
+  const bybit = event.venues[1]
+  const html = render({ coin: 'XYZ (Binance)', venues: [bybit, { ...bybit, pair: 'XYZUSDC' }] })
+  expect(html).toContain('>Bybit XYZUSDC</a>')
+})
+
 test('pairs of a coin that is named after its exchange are read without that name', () => {
   const bybit = event.venues[1]
   const html = render({ coin: 'XYZ (Bybit)', venues: [bybit, { ...bybit, pair: 'XYZUSDC' }] })

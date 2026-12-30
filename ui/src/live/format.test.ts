@@ -63,12 +63,14 @@ test('headerText', () => {
   expect(headerText(true, null, now)).toBe('Scanner delayed')
 })
 
-test('emptyText says nothing is unusual only when the scanner is healthy', () => {
-  expect(emptyText(true, status(5), now)).toBe('Nothing unusual right now')
+test('emptyText says nothing is unusual while the scanner watches any exchange', () => {
+  for (const down of [[], ['bybit'], ['binance']]) {
+    expect(emptyText(true, status(5, down), now)).toBe('Nothing unusual right now')
+  }
   for (const [connected, s] of [
     [false, status(5)],
     [true, status(31)],
-    [true, status(5, ['bybit'])],
+    [true, status(5, ['binance', 'bybit'])],
     [true, { serverTime: before(0), scanner: null }],
     [true, null],
   ] as const) {

@@ -241,6 +241,18 @@ class DetectionTest {
     }
 
     @Test
+    void bybitJoinsInWhenItIsBack() {
+        bybit.refuseConnections(true);
+        Instant startedAt = Instant.now();
+        try (var app = run("binance,bybit", "--itwillf.start-patience=1s")) {
+            awaitHeartbeat(startedAt, PAIRS.length, true, false);
+            bybit.refuseConnections(false);
+            awaitHeartbeat(startedAt, PAIRS.length + BYBIT_PAIRS.length, true, true);
+        }
+        assertEquals(List.of(), events());
+    }
+
+    @Test
     void anEventLedByBybitGoesOnAfterARestart() {
         Instrument own = BYBIT_PAIRS[BYBIT_PAIRS.length - 1];
         Event before;

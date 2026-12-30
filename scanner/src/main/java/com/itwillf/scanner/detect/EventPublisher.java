@@ -71,6 +71,8 @@ public final class EventPublisher implements AutoCloseable {
     private final Map<UUID, TrackedEvent> waiting = new LinkedHashMap<>();
     /** Joined coins that are not stored, or were joined before it was known what is. */
     private final Map<LinkKey, CoinLink> links = new LinkedHashMap<>();
+    /** Whether there were too many of them, so that it is logged once. */
+    private boolean droppedLinks;
     /** The events that are not over, published or not. */
     private final Map<UUID, Level> open = new HashMap<>();
     private Thread thread;
@@ -120,10 +122,21 @@ public final class EventPublisher implements AutoCloseable {
      * one that is stored already changes nothing.
      */
     public void joined(CoinLink link) {
-        boolean isNew;
+        boolean isNew = false;
+        boolean isFirstDropped = false;
         synchronized (lock) {
-            isNew = links.size() < MAX_LINKS && links.putIfAbsent(LinkKey.of(link), link) == null;
+            LinkKey key = LinkKey.of(link);
+            if (links.size() < MAX_LINKS) {
+                isNew = links.putIfAbsent(key, link) == null;
+            } else if (!links.containsKey(key)) {
+                isFirstDropped = !droppedLinks;
+                droppedLinks = true;
+            }
             lock.notifyAll();
+        }
+        if (isFirstDropped) {
+            // Prices decide again after the next start.
+            log.warn("Too many joined coins wait to be stored; going on without those above {}", MAX_LINKS);
         }
         if (isNew) {
             log.info("{} is the same coin on {} and {}", Failures.printable(link.ticker()), link.exchange(),
