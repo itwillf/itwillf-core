@@ -45,22 +45,27 @@ class CleanupTest {
     }
 
     @Test
-    void keepsWhatIsWithinItsTime() throws SQLException {
-        publish(1, 366);
-        publish(2, 364);
-        publish(3, 31);
-        publish(4, 29);
+    void keepsEventsAndTheirHistoryForever() throws SQLException {
+        publish(1, 10_000);
+        publish(2, 1);
+
+        new Cleanup(pool).run(NOW);
+
+        assertEquals("1 2", query("select string_agg(coin, ' ' order by coin) from event"));
+        assertEquals("1 2", query("select string_agg(coin, ' ' order by coin)"
+                + " from event_revision r join event e on e.id = r.event_id"));
+    }
+
+    @Test
+    void keepsBarsThatAreWithinTheirTime() throws SQLException {
         addBars(10, Duration.ofHours(73), 10);
         addBars(10, Duration.ofHours(71), 10);
         addBars(60, Duration.ofDays(31), 10);
         addBars(60, Duration.ofDays(29), 10);
 
-        var result = new Cleanup(pool).run(NOW);
+        int deleted = new Cleanup(pool).run(NOW);
 
-        assertEquals(new Cleanup.Result(1, 3, 2), result);
-        assertEquals("2 3 4", query("select string_agg(coin, ' ' order by coin) from event"));
-        assertEquals("4", query("select string_agg(coin, ' ')"
-                + " from event_revision r join event e on e.id = r.event_id"));
+        assertEquals(2, deleted);
         assertEquals("10:71 60:696", query("select string_agg(bar_seconds || ':'"
                 + " || extract(epoch from timestamptz '" + NOW + "' - start_at)::int / 3600, ' '"
                 + " order by bar_seconds) from bar_chunk"));
@@ -74,7 +79,7 @@ class CleanupTest {
         }
         var cleanup = new Cleanup(pool, MEGABYTE);
 
-        int deleted = cleanup.run(NOW).bars();
+        int deleted = cleanup.run(NOW);
 
         int left = Integer.parseInt(query("select count(*) from bar_chunk"));
         assertEquals(30 - deleted, left);
@@ -82,7 +87,7 @@ class CleanupTest {
         assertTrue(left >= 7 && left <= 10, left + " blocks left");
         assertEquals(String.valueOf(left), query("select extract(epoch from timestamptz '" + NOW
                 + "' - min(start_at))::int / 3600 from bar_chunk"));
-        assertEquals(0, cleanup.run(NOW).bars());
+        assertEquals(0, cleanup.run(NOW));
     }
 
     @Test
@@ -90,7 +95,7 @@ class CleanupTest {
         publish(1, 29);
         addBars(10, Duration.ofHours(1), 10);
 
-        assertEquals(new Cleanup.Result(0, 0, 1), new Cleanup(pool, 1).run(NOW));
+        assertEquals(1, new Cleanup(pool, 1).run(NOW));
 
         assertEquals("1", query("select count(*) from event"));
         assertEquals("1", query("select count(*) from event_revision"));
@@ -105,16 +110,16 @@ class CleanupTest {
                 tracked(3, Phase.BUILDING, Duration.ofMinutes(61))));
         String revisions = "select string_agg(coin || ':' || revision, ' ' order by coin) from event";
 
-        var result = new Cleanup(pool).run(NOW);
+        int deleted = new Cleanup(pool).run(NOW);
 
-        assertEquals(new Cleanup.Result(0, 0, 0), result);
+        assertEquals(0, deleted);
         assertEquals("2 3", query("select string_agg(coin, ' ' order by coin) from event where memory is not null"));
         assertEquals("1:1 2:2 3:3", query(revisions));
     }
 
     /** It is the least important, and the space may be running out. */
     @Test
-    void deletesEverythingEvenIfTheMemoryCannotBeForgotten() throws SQLException {
+    void deletesBarsEvenIfTheMemoryCannotBeForgotten() throws SQLException {
         new EventStore(pool).claim().publishTracked(List.of(tracked(1, Phase.OVER, Duration.ofDays(31))));
         addBars(10, Duration.ofHours(73), 10);
         addBars(10, Duration.ofHours(1), 10);
@@ -124,7 +129,6 @@ class CleanupTest {
 
         assertThrows(StoreException.class, () -> new Cleanup(pool, 1).run(NOW));
 
-        assertEquals("0", query("select count(*) from event_revision"));
         assertEquals("0", query("select count(*) from bar_chunk"));
     }
 
@@ -152,26 +156,18 @@ class CleanupTest {
 
     @Test
     void deletesInBatchesThatEachCommit() throws SQLException {
-        logBatches("delete", "bar_chunk", "event_revision", "event");
-        publish(1, 1);
-        String event = query("select id from event");
-        execute("insert into event_revision select '" + event + "', n + 1000, timestamptz '" + NOW
-                + "' - interval '31 days', '{}' from generate_series(1, 1100) n");
-        execute("insert into event select gen_random_uuid(), n + 1000, 'X', 'move', 'ended', at, at, true, '{}'"
-                + " from generate_series(1, 1100) n, (select timestamptz '" + NOW + "' - interval '366 days' as at) t");
+        logBatches("delete", "bar_chunk");
         execute("insert into bar_chunk select 'binance', 10, timestamptz '" + NOW
                 + "' - interval '4 days' - n * interval '1 minute', '\\x01' from generate_series(1, 450) n");
 
-        assertEquals(new Cleanup.Result(1_100, 1_100, 450), new Cleanup(pool).run(NOW));
-        assertEquals("1000 100", batches("event"));
-        assertEquals("1000 100", batches("event_revision"));
+        assertEquals(450, new Cleanup(pool).run(NOW));
         assertEquals("200 200 50", batches("bar_chunk"));
 
         execute("truncate batch");
         execute("insert into bar_chunk select 'binance', 10, timestamptz '" + NOW
                 + "' - n * interval '1 minute', '\\x01' from generate_series(1, 450) n");
 
-        assertEquals(new Cleanup.Result(0, 0, 450), new Cleanup(pool, 1).run(NOW));
+        assertEquals(450, new Cleanup(pool, 1).run(NOW));
         assertEquals("200 200 50", batches("bar_chunk"));
     }
 

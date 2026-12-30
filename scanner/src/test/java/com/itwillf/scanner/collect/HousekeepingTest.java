@@ -98,7 +98,7 @@ class HousekeepingTest {
             unreachable.run();
         }
 
-        assertTrue(output.getAll().contains("Could not delete old rows"), output.getAll());
+        assertTrue(output.getAll().contains("Could not delete old price history"), output.getAll());
         assertFalse(output.getAll().contains("localhost:1 "), output.getAll());
     }
 
