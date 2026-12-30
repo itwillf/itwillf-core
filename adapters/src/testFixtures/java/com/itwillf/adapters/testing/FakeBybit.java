@@ -35,7 +35,16 @@ public final class FakeBybit extends LocalServer {
 
     /** On a free port that only this machine can reach. */
     public FakeBybit() {
-        super("localhost", 0, "/v5/public/spot");
+        this("localhost", 0);
+    }
+
+    /** On this port of every network interface. */
+    public FakeBybit(int port) {
+        this(null, port);
+    }
+
+    private FakeBybit(String host, int port) {
+        super(host, port, "/v5/public/spot");
         pingEvery(Duration.ofDays(1)); // Bybit waits for ours.
         start();
     }

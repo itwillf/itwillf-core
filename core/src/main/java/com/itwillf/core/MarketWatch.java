@@ -57,6 +57,8 @@ public final class MarketWatch {
     private long nowMs;
     /** When identities were last compared; 0 if they are to be compared now. */
     private long comparedMs;
+    /** What was compared then. */
+    private Map<Listing, Quote> listings = Map.of();
 
     /**
      * @param openEvents events that are not over
@@ -155,6 +157,11 @@ public final class MarketWatch {
         return state;
     }
 
+    /** Every listing as of the latest check of what is the same coin. A new map with each check. */
+    public Map<Listing, Quote> listings() {
+        return listings;
+    }
+
     private Exchange exchange(String name) {
         Exchange exchange = exchanges.get(name);
         if (exchange == null) {
@@ -185,14 +192,15 @@ public final class MarketWatch {
             return;
         }
         comparedMs = nowMs;
-        Map<Listing, Quote> listings = new HashMap<>();
+        Map<Listing, Quote> now = new HashMap<>();
         exchanges.forEach((name, exchange) -> {
             boolean isRecent = exchange.lastSecondMs >= nowMs - RECENT_MS;
             exchange.sharedTickers = exchange.detector.sharedTickers();
-            exchange.detector.quotes().forEach((ticker, quote) -> listings.put(
+            exchange.detector.quotes().forEach((ticker, quote) -> now.put(
                     new Listing(name, ticker),
                     isRecent ? quote : new Quote(Double.NaN, quote.lastTradeMs())));
         });
+        listings = Collections.unmodifiableMap(now);
         identity.compare(nowMs, listings).forEach(joined);
     }
 

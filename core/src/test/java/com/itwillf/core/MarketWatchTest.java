@@ -5,12 +5,16 @@ import static com.itwillf.core.TestExchange.ON_BYBIT;
 import static com.itwillf.core.TestExchange.coin;
 import static com.itwillf.core.detect.Trading.pair;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.core.MarketWatch.Feed;
 import com.itwillf.core.MarketWatch.State;
 import com.itwillf.core.coin.CoinRules;
+import com.itwillf.core.coin.Listing;
+import com.itwillf.core.coin.Quote;
 import com.itwillf.core.detect.CoinTable;
 import com.itwillf.core.detect.CoinTable.Rename;
 import com.itwillf.core.detect.TestSettings;
@@ -143,6 +147,21 @@ class MarketWatchTest {
     }
 
     // When coins are compared. One pair of each exchange, without any history.
+
+    @Test
+    void showsWhatWasComparedLast() {
+        assertEquals(Map.of(), watch.listings());
+
+        seconds(0, 61, BINANCE, BYBIT);
+        Map<Listing, Quote> first = watch.listings();
+        assertEquals(Set.of(new Listing("binance", "XYZ"), new Listing("bybit", "XYZ")), first.keySet());
+        first.values().forEach(quote -> assertTrue(quote.price() > 0, () -> "" + first));
+
+        seconds(61, 100, BINANCE, BYBIT);
+        assertSame(first, watch.listings());
+        seconds(100, 130, BINANCE, BYBIT);
+        assertNotSame(first, watch.listings());
+    }
 
     @Test
     void joinedAfterTenMinutes() {
