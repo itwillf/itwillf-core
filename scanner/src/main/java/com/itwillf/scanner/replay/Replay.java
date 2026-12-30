@@ -215,7 +215,7 @@ public final class Replay {
     }
 
     private void close(Map<Instrument, Bar> traded, Set<Instrument> unknown) {
-        watch.closed(new ClosedSecond(EXCHANGE, CONNECTION, nextMs, pairs, traded, unknown));
+        watch.sink(EXCHANGE).closed(new ClosedSecond(EXCHANGE, CONNECTION, nextMs, pairs, traded, unknown));
         nextMs += SECOND_MS;
     }
 

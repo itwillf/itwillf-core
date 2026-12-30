@@ -3,6 +3,7 @@ package com.itwillf.scanner.collect;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.core.MarketWatch;
+import com.itwillf.core.coin.CoinRules;
 import com.itwillf.core.detect.DetectionSettings;
 import com.itwillf.core.detect.DetectionSettings.BusyPeriods;
 import com.itwillf.core.detect.DetectionSettings.Window;
@@ -19,6 +20,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -35,8 +37,10 @@ class MinuteReportTest {
              var writer = new HistoryWriter(new BarStore(pool), Duration.ofSeconds(1));
              var publisher = new EventPublisher(new Takeover(new EventStore(pool), clock),
                      new PageFeed(new EventStore(pool)))) {
-            var watch = new LiveWatch(new MarketWatch("binance", SETTINGS, CoinsFile.read(Set.of("binance")).byExchange().get("binance"),
-                    UUID::randomUUID, publisher::changed));
+            var watch = new LiveWatch(new MarketWatch(
+                    new TreeMap<>(CoinsFile.read(Set.of("binance")).byExchange()),
+                    new CoinRules(Set.of(), Set.of()), SETTINGS, UUID::randomUUID, publisher::changed,
+                    link -> { }, detection -> { }));
             var warmUp = new WarmUp("binance", new BarStore(pool), watch, publisher::begin, clock);
             var loop = new MarketLoop("binance", 10, watch, writer::add, clock);
             var report = new MinuteReport(loop, writer, warmUp, watch, publisher);

@@ -41,6 +41,11 @@ final class DollarPrices implements Prices {
         cryptoMarket = Set.copyOf(names);
     }
 
+    /** The pairs of every coin. */
+    Map<String, Set<Instrument>> byCoin() {
+        return byCoin;
+    }
+
     /** The largest dollar pair of this coin; null if it is not liquid. */
     WatchedPair liquidPair(String coin) {
         return liquidPairs.get(coin);

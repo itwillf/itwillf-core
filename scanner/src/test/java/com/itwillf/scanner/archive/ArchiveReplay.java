@@ -93,7 +93,7 @@ public final class ArchiveReplay {
                     pairs, traded, Set.of());
             recorder.closed(closed);
             if (detects) {
-                watch.closed(closed);
+                watch.sink(ArchiveDay.EXCHANGE).closed(closed);
             }
         }
     }

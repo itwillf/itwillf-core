@@ -12,9 +12,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.itwillf.core.coin.Quote;
+import com.itwillf.core.detect.CoinTable.Rename;
 import com.itwillf.core.detect.DetectionSettings.Window;
 import com.itwillf.core.market.Bar;
 import com.itwillf.core.market.BarChunk;
+import com.itwillf.core.market.ClosedSecond;
 import com.itwillf.core.market.Instrument;
 import java.util.ArrayList;
 import java.util.List;
@@ -34,6 +37,36 @@ class DetectorTest {
 
     private final TradingFloor floor = new TradingFloor();
     private final Trading trading = floor.trading;
+
+    @Test
+    void aTickerCostsWhatItsLargestKnownPairSays() {
+        Instrument small = pair("1000CAT", "USDC");
+        Instrument large = pair("1000CAT", "USDT");
+        Instrument old = pair("OLD", "USDT");
+        Instrument renamed = pair("OLDER", "USDT");
+        Set<Instrument> all = Set.of(small, large, old, renamed);
+        Detector detector = new Detector(TestSettings.DEFAULT, new CoinTable(
+                Set.of("USDT", "USDC"), Set.of(), Set.of(), Map.of(), Map.of(
+                        "1000CAT", new Rename("CAT", 1_000), "OLDER", new Rename("OLD", 1))), null);
+        long second = Trading.START;
+        detector.closed(new ClosedSecond("binance", 0, second, all, Map.of(
+                small, bar(7, 1), large, bar(8, 5), old, bar(1, 1), renamed, bar(1, 1)), Set.of()));
+        detector.closed(new ClosedSecond("binance", 0, second + 1_000, all, Map.of(), Set.of()));
+
+        Map<String, Quote> quotes = detector.quotes();
+        assertEquals(Set.of("CAT", "OLD"), quotes.keySet());
+        assertEquals(new Quote(0.008, second), quotes.get("CAT"));
+        assertTrue(Double.isNaN(quotes.get("OLD").price()));
+        assertEquals(Set.of("OLD"), detector.sharedTickers());
+
+        detector.closed(new ClosedSecond("binance", 0, second + 2_000, all, Map.of(),
+                Set.of(large)));
+        assertEquals(new Quote(0.007, second), detector.quotes().get("CAT"));
+    }
+
+    private static Bar bar(double price, double volume) {
+        return new Bar(price, price, price, price, volume, volume, 1);
+    }
 
     @Test
     void quietMarketDetectsNothing() {

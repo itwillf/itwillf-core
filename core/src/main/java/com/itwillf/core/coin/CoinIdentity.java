@@ -49,7 +49,8 @@ public final class CoinIdentity {
 
     /** Once a minute, with every listing there is. Returns what was joined just now. */
     public List<CoinLink> compare(long nowMs, Map<Listing, Quote> listings) {
-        Map<String, Map<String, Quote>> byTicker = new HashMap<>();
+        // In the same order in every run, as what is joined is returned in it.
+        Map<String, Map<String, Quote>> byTicker = new TreeMap<>();
         listings.forEach((listing, quote) -> byTicker
                 .computeIfAbsent(listing.ticker(), ticker -> new TreeMap<>())
                 .put(listing.exchange(), quote));
@@ -90,6 +91,11 @@ public final class CoinIdentity {
         keys.clear();
         names.clear();
         return joined;
+    }
+
+    /** The checks so far do not count any more. */
+    public void startOver() {
+        runs = new HashMap<>();
     }
 
     /** Changes whenever a key may have. */

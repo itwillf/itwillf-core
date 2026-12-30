@@ -1,6 +1,7 @@
 package com.itwillf.scanner.replay;
 
 import com.itwillf.core.MarketWatch;
+import com.itwillf.core.coin.CoinRules;
 import com.itwillf.core.detect.Detection;
 import com.itwillf.core.detect.DetectionSettings;
 import com.itwillf.core.event.Direction;
@@ -29,6 +30,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
@@ -107,9 +109,11 @@ public final class ReplayReport {
 
     /** A new detection that reports here. The same input and settings always give the same events. */
     public MarketWatch watch(String exchange, DetectionSettings settings) {
-        return new MarketWatch(exchange, settings,
-                CoinsFile.read(Set.of(exchange)).byExchange().get(exchange),
-                () -> new UUID(0, lastId.incrementAndGet()), this::changed, this::detected);
+        CoinsFile.Coins coins = CoinsFile.read(Set.of(exchange));
+        return new MarketWatch(new TreeMap<>(Map.of(exchange, coins.byExchange().get(exchange))),
+                new CoinRules(coins.joined(), coins.separate()), settings,
+                () -> new UUID(0, lastId.incrementAndGet()), this::changed, link -> { },
+                this::detected);
     }
 
     void detected(Detection detection) {

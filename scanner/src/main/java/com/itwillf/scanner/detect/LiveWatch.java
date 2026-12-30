@@ -25,7 +25,7 @@ public final class LiveWatch implements BarSink, WarmUp.Target {
      *
      * @param warm         whether the warm-up is over and a second has been evaluated since
      * @param lastSecondMs its end; 0 before any
-     * @param knownShare   of the ready pairs, as {@link MarketWatch.State} explains
+     * @param knownShare   of the ready pairs, as {@link MarketWatch.Feed} explains
      */
     record State(boolean warm, int openEvents, long lastSecondMs, double knownShare) {
     }
@@ -51,19 +51,20 @@ public final class LiveWatch implements BarSink, WarmUp.Target {
     @Override
     public void closed(ClosedSecond second) {
         long startedAt = System.nanoTime();
-        watch.closed(second);
+        watch.sink(second.exchange()).closed(second);
         if (second.startMs() >= state.lastSecondMs()) {
             // Once a second, because it looks at every pair.
             MarketWatch.State now = watch.state();
             detections.addAndGet(now.detections());
-            state = new State(started, now.openEvents(), now.lastSecondMs(), now.knownShare());
+            MarketWatch.Feed feed = now.byExchange().get(second.exchange());
+            state = new State(started, now.openEvents(), feed.lastSecondMs(), feed.knownShare());
         }
         longestNanos.accumulateAndGet(System.nanoTime() - startedAt, Math::max);
     }
 
     @Override
     public void unknown(Instrument pair, long startMs) {
-        watch.unknown(pair, startMs);
+        watch.sink(pair.exchange()).unknown(pair, startMs);
     }
 
     @Override
@@ -74,7 +75,7 @@ public final class LiveWatch implements BarSink, WarmUp.Target {
     @Override
     public void start(List<TrackedEvent> resumed, Map<Instrument, OptionalLong> pairs) {
         try {
-            watch.resume(resumed);
+            watch.resume(resumed, List.of());
         } finally {
             // First, because the heartbeat should tell of a detection that fails.
             started = true;
