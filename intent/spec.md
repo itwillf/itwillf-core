@@ -83,12 +83,13 @@ Routing is one interface, `Router.recipients(event)`, returning "everyone" in v1
 Some of these copy or belong with something else, so they are compared with the right thing instead of the whole crypto market **(call)**:
 
 - **Trackers.** Wrapped, staked and leveraged tokens are compared with the coin they track, times their leverage. When BTC moves, WBTC and a 3× BTC token moving as expected produce no extra events; WBTC breaking away from BTC does.
-- **Tokenized stocks** are compared with the median of the tokenized stocks (Bybit marks these with `symbolType` values such as `xstocks` and `mstocks`).
+- **Tokenized stocks** are compared with the median of the tokenized stocks on the same exchange. Bybit has too few liquid ones for a median (fewer than 5), so its stocks are compared with Binance's; without those they are not evaluated. Which tokens are stocks is listed in `coins.yml` for each exchange. Bybit also marks them with `symbolType` values such as `xstocks` and `mstocks`, and the log names a marked one that the file lacks.
+- **Each exchange has a market of its own** apart from that, so an outage of one cannot distort the median of the other.
 - Everything else is compared with the crypto market, as in section 7.2.
 
 The tracker list lives in a versioned file, `core/src/main/resources/coins.yml`. A token missing from it is still watched, as an ordinary coin. Do not guess trackers from an `UP` or `DOWN` ending, which would catch real coins such as JUP. Pair lists are refreshed every minute so new listings are picked up quickly, without a restart. Symbols are untrusted text and may contain non-ASCII characters; encode them in URLs and escape them in output.
 
-**Coin identity (call).** The same ticker can be a different coin on another exchange. A coin starts as `exchange + base ticker`. Two of them are joined automatically when their USD prices stay within 5% of each other for at least 10 minutes with trades on both sides. The decision is stored and is not undone by a later price gap. `coins.yml` can force a join, a split, or a rename such as a `1000X` multiplier, and overrides everything. Until they are joined, two entries appear as separate coins with the exchange named, for example "XYZ (Bybit)". If both have an open event when they are joined, the older event continues and takes in the other, which closes with the reason "merged" and leaves the page.
+**Coin identity (call).** The same ticker can be a different coin on another exchange. A coin starts as `exchange + base ticker`. Two of them are joined automatically when their USD prices stay within 5% of each other for at least 10 minutes with trades on both sides. The decision is stored and is not undone by a later price gap. `coins.yml` can force a join, a split, or a rename such as a `1000X` multiplier, and overrides everything. Prices are compared once a minute, and 11 comparisons in a row must fit. Until they are joined, two entries appear as separate coins with the exchange named, for example "XYZ (Bybit)". A coin whose ticker only one exchange has, or that is joined, is just "XYZ". An event that is over keeps its name, unless it reopens. If both have an open event when they are joined, the older event continues and takes in the other, which closes with the reason "merged" and leaves the page.
 
 **USD conversion.** Prices and volumes are converted with live rates from the same exchange's own pairs. USDT, USDC and other listed dollar stablecoins count as 1 USD when they are the quote currency. When they are the base, their own pair price is used, so a stablecoin losing its peg is detected. When a pair is itself the source of its quote currency's rate, such as USDT/TRY, its price is scored in the quote currency and the headline names the pair. If a rate is older than 60 seconds, pairs in that quote currency are not evaluated.
 
@@ -112,14 +113,22 @@ A new exchange is one new subpackage implementing this contract, plus its regist
 | --- | --- | --- |
 | Stream | `<symbol>@aggTrade` | `publicTrade.{symbol}` |
 | Taker side | `m = true` means the taker sold | `S` is the taker side |
-| Limits to respect | 1,024 streams per connection, 5 incoming messages a second, 300 connection attempts per 5 minutes | 10 topics per subscribe request, 500 connections per 5 minutes |
+| Limits to respect | 1,024 streams per connection, 5 incoming messages a second, 300 connection attempts per 5 minutes | 10 topics per subscribe request, 500 connections per 5 minutes; REST: 600 requests in 5 s, of which we use at most 300 and at most 1,200 a minute; after a 403, no request for 10 minutes |
 | Keep-alive | answer server pings | send `ping` every 20 s |
-| Gap check | aggregate trade ids are consecutive per symbol | no consecutive id assumed; any disconnect is a gap |
+| Trade ids | numbers | text; one that is not a number is replaced by the first 64 bits of its SHA-256 |
+| Gap check | aggregate trade ids are consecutive per symbol | no consecutive id assumed; any disconnect is a gap, and so is a trade message that cannot be read |
 | Rotation | the server disconnects at 24 hours, so open the replacement early and overlap | only on failure |
 
 Use about 400 pairs per connection, so one lost connection affects few pairs **(call)**. Overlapping connections drop duplicates by trade id. Reconnect with backoff and jitter.
 
-Sources, checked 2026-12-22: [Binance streams](https://github.com/binance/binance-spot-api-docs/blob/master/web-socket-streams.md), [Bybit connection](https://bybit-exchange.github.io/docs/v5/ws/connect), [Bybit trades](https://bybit-exchange.github.io/docs/v5/websocket/public/trade), [Bybit symbol types](https://bybit-exchange.github.io/docs/v5/enum).
+**Not verified against the real Bybit** (2026-12-30), because it refuses the country where the adapter was built. The code is meant to work either way:
+
+- the form of the trade ids on the stream;
+- whether replies and pongs name the request they answer, and whether a pong comes after the trades sent before it. If it can overtake them, trades lost while one connection replaces another could go unnoticed;
+- what a subscribe request with one bad topic does to the other nine;
+- candles asked for with an end in the future.
+
+Sources, checked 2026-12-22: [Binance streams](https://github.com/binance/binance-spot-api-docs/blob/master/web-socket-streams.md), [Bybit connection](https://bybit-exchange.github.io/docs/v5/ws/connect), [Bybit trades](https://bybit-exchange.github.io/docs/v5/websocket/public/trade), [Bybit symbol types](https://bybit-exchange.github.io/docs/v5/enum). Checked 2026-12-30: [Bybit REST limits](https://bybit-exchange.github.io/docs/v5/rate-limit).
 
 ### 6.3 One-second bars
 
@@ -168,7 +177,7 @@ A detection counts only if all of these hold **(tune)**:
 
 ### 7.3 Event strength and the two bars
 
-All detections on a coin feed one event. Its strength is the larger of its price and volume scores, plus half the smaller, plus a bonus when a second exchange confirms the same direction. Each window has its own scaling factor so that short windows, which get many more chances, do not dominate **(tune)**. Volume scores have a factor of their own **(tune)**, applied before the two are combined, because they are on another scale than price scores. Strength recorded on the event is the highest reached. An event that opens after a move the other way (section 7.4) takes over its starting price, and only the part of a price change beyond that price counts for its strength.
+All detections on a coin feed one event. Its strength is the larger of its price and volume scores, plus half the smaller, plus a bonus when a second exchange confirms the same direction. The bonus is a quarter of the weaker of the two strengths **(tune)**, so a strong move with a faint echo gains little. Both exchanges must have detected the price move at most 60 s apart, and only the detection of this second gains: an earlier one never counts again. Each window has its own scaling factor so that short windows, which get many more chances, do not dominate **(tune)**. Volume scores have a factor of their own **(tune)**, applied before the two are combined, because they are on another scale than price scores. Strength recorded on the event is the highest reached. An event that opens after a move the other way (section 7.4) takes over its starting price, and only the part of a price change beyond that price counts for its strength.
 
 | Level | Condition | Where | Target volume |
 | --- | --- | --- | --- |
@@ -178,6 +187,7 @@ All detections on a coin feed one event. Its strength is the larger of its price
 - A `move` that strengthens is promoted to `alert`. An alert is never demoted.
 - Promotion happens only while the event is building or peaking. A fading move never starts a Telegram alert.
 - If a coin has a liquid dollar pair, a detection only on another pair of that coin can make a `move` but not an `alert`.
+- **A move on one exchange alone** can make a `move` but not an `alert`, if the coin is liquid on the other exchange too and does not move there **(call)**. It moves there if there is a price detection in the same direction within 60 s, or if the price of its largest liquid pair there went the same way by at least the window's minimum move, in the same window. The second is for thin pairs, which follow with too little trade for a detection. The rule holds nothing back while the other exchange is not ready, or has not been heard for 15 s.
 - **Busy periods:** after 3 alerts in the past 60 minutes, each further one raises the alert bar by 15%. An event at twice the normal alert bar always passes. An event held back can still be promoted while it is building **(tune)**.
 
 ### 7.4 Lifecycle
@@ -194,6 +204,8 @@ An event with a price move is judged on price alone, and one without is judged o
 A fading event returns to building if it makes a new extreme. If the same coin moves again in the same direction within 30 minutes of "over", the event reopens instead of starting a new one, and Telegram gets a reply rather than a new alert. Giving back a move, however sharply, is that event fading, not a new one. An opposite event opens only once the price passes back through the event's starting price **and** the move beyond that starting price meets the detection minimums by itself; the first event then closes. The same rule applies for 30 minutes after an event is over.
 
 The start is the beginning of the window that first detected the move, and stays fixed. Price change is measured from the price at that start. If data is lost during an event, it is shown as "data interrupted" and its phase is frozen; after 5 minutes without data it closes with that reason.
+
+**The lead.** The price and phase of an event are those of one pair, the lead. If its price is unknown for more than 5 s, the coin's largest liquid pair on another exchange takes the lead, provided its price is known. The change is still measured from the event's start, now with that pair's own price at that time, so it does not jump. The event is "data interrupted" only when there is no such pair either. The lead does not go back by itself when the first exchange returns.
 
 ### 7.5 Event record
 
