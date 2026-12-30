@@ -11,7 +11,7 @@
 # yield-bearing dollars. PYUSD, USDG, USDTB and USAT are only on Bybit, where they stayed within 0.2%
 # of a dollar.
 dollars: [
-  USD, USDT, USDC, FDUSD, TUSD, USD1, USDE, USDS, RLUSD, XUSD, U, BFUSD, RWUSD, PYUSD, USDG, USDTB, USAT
+  USD, USDT, USDC, FDUSD, TUSD, USD1, USDE, USDS, RLUSD, XUSD, BFUSD, RWUSD, PYUSD, USDG, USDTB, USAT
 ]
 
 # Currencies and stablecoins in them, as a base. Compared with nothing. KGST is the Kyrgyz som, and
@@ -33,11 +33,14 @@ trackers:
   BNSOL: {tracks: SOL}    # 0.62, 0.93
 
 # Tickers that are the same coin on every exchange, whatever their prices say, and tickers that never
-# are. For all others the prices decide.
+# are. For all others the prices decide. Tickers are the names after the renames below: BEAMX, not BEAM.
 joined: []
 separate: []
 
 binance:
+  # On Bybit, U was another coin until July 2026, worth less than a cent at the end.
+  dollars: [U]
+
   # Binance's bStocks: tokenized stocks and funds. Compared with each other. Each name was checked
   # against public lists of bStocks. TMFB (3x treasuries) and UVXYB (volatility) are leveraged funds,
   # but what they follow is not listed.

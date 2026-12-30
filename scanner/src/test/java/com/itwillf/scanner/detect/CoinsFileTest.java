@@ -91,6 +91,14 @@ class CoinsFileTest {
         assertEquals(new Reference.CryptoMarket(), binance.referenceOf("AAPLX"));
     }
 
+    /** Bybit had another coin of that name until July 2026. */
+    @Test
+    void uIsADollarOnBinanceOnly() {
+        assertTrue(binance.dollars().contains("U"));
+        assertFalse(bybit.dollars().contains("U"));
+        assertEquals(new Reference.CryptoMarket(), bybit.referenceOf("U"));
+    }
+
     /** One of these would count as 1 USD as a quote currency, though it is worth more. */
     @Test
     void aDollarThatEarnsInterestIsNotADollar() {
@@ -190,6 +198,32 @@ class CoinsFileTest {
     @Test
     void aTickerCannotBeBothJoinedAndSeparate() {
         assertFailsNaming("ABC", SMALL.replace("separate: [XYZ]", "separate: [XYZ, ABC]"));
+    }
+
+    @Test
+    void twoRenamesToTheSameCoinFail() {
+        String second = "    1000CAT: {coin: CAT, units: 1000}\n    1MCAT: {coin: CAT, units: 1000000}\n";
+        assertFailsNaming("binance.renames.CAT",
+                SMALL.replace("    1000CAT: {coin: CAT, units: 1000}\n", second));
+        // On another exchange it is the same coin.
+        CoinsFile.parse(SMALL.replace("{coin: NEIRO}", "{coin: CAT}"), BOTH);
+    }
+
+    @Test
+    void aRenameToANameThatIsRenamedFails() {
+        assertFailsNaming("NEIRO", SMALL + "    NEIRO: {coin: OTHER}\n");
+        assertFailsNaming("NEIROCTO", SMALL.replace("{coin: NEIRO}", "{coin: NEIROCTO}"));
+    }
+
+    /** They are about tickers, and nothing has that ticker on the exchange that renames it. */
+    @Test
+    void aRenamedNameCannotBeJoinedOrSeparate() {
+        for (String list : List.of("joined: [ABC", "separate: [XYZ")) {
+            String yaml = SMALL.replace(list, list + ", NEIROCTO");
+            assertFailsNaming("NEIROCTO", yaml);
+            assertFailsNaming("NEIROCTO", () -> CoinsFile.parse(yaml, Set.of("binance")));
+            CoinsFile.parse(SMALL.replace(list, list + ", NEIRO"), BOTH);
+        }
     }
 
     private static void assertFailsNaming(String name, String yaml) {

@@ -74,15 +74,21 @@ public final class CoinsFile {
                 throw wrong("nothing about the exchange " + exchange);
             }
         }
-        tables.keySet().retainAll(exchanges);
 
         Set<String> joined = names(file, "joined", "");
         Set<String> separate = names(file, "separate", "");
+        tables.forEach((exchange, table) -> table.renames().forEach((name, rename) -> {
+            if (joined.contains(name) || separate.contains(name)) {
+                throw wrong(name + " in joined or separate must be " + rename.coin()
+                        + ", as " + exchange + ".renames has it");
+            }
+        }));
         for (String name : joined) {
             if (separate.contains(name)) {
                 throw wrong(name + " is both in joined and in separate");
             }
         }
+        tables.keySet().retainAll(exchanges);
         return new Coins(tables, joined, separate);
     }
 
@@ -114,14 +120,25 @@ public final class CoinsFile {
                 }
             });
         }
-        Map<String, Rename> renames = new HashMap<>();
-        if (own.containsKey("renames")) {
-            String at = place + "renames";
-            map(own.get("renames"), at).forEach((name, value) ->
-                    renames.put(name(name, at), rename(value, at + "." + name)));
-        }
         return new CoinTable(dollars, standalone,
-                own.containsKey("stocks") ? names(own, "stocks", place) : Set.of(), trackers, renames);
+                own.containsKey("stocks") ? names(own, "stocks", place) : Set.of(), trackers,
+                own.containsKey("renames") ? renames(own.get("renames"), place + "renames") : Map.of());
+    }
+
+    private static Map<String, Rename> renames(Object value, String place) {
+        Map<String, Rename> renames = new HashMap<>();
+        map(value, place).forEach((name, rename) ->
+                renames.put(name(name, place), rename(rename, place + "." + name)));
+        Set<String> coins = new HashSet<>();
+        renames.forEach((name, rename) -> {
+            if (renames.containsKey(rename.coin())) {
+                throw wrong(place + "." + name + " leads to " + rename.coin() + ", which is renamed too");
+            }
+            if (!coins.add(rename.coin())) {
+                throw wrong("two names lead to " + place + "." + rename.coin());
+            }
+        });
+        return renames;
     }
 
     private static Map<String, Tracker> trackers(Map<?, ?> section, String place) {
