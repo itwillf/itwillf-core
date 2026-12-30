@@ -1,5 +1,8 @@
 package com.itwillf.adapters.binance;
 
+import com.itwillf.adapters.common.MarketRest;
+import com.itwillf.adapters.common.RateLimitedException;
+import com.itwillf.adapters.common.RequestBudget;
 import com.itwillf.core.market.Bar;
 import com.itwillf.core.market.Candles;
 import com.itwillf.core.market.Instrument;
@@ -26,8 +29,8 @@ import tools.jackson.core.JsonToken;
 import tools.jackson.core.ObjectReadContext;
 import tools.jackson.core.json.JsonFactory;
 
-/** The Binance REST API. Thread-safe. All requests share one {@link WeightBudget}. */
-final class BinanceRest implements AutoCloseable {
+/** The Binance REST API. Thread-safe. All requests share one {@link RequestBudget}. */
+final class BinanceRest implements MarketRest {
 
     private static final System.Logger LOG = System.getLogger(BinanceRest.class.getName());
     private static final JsonFactory JSON = new JsonFactory();
@@ -43,7 +46,7 @@ final class BinanceRest implements AutoCloseable {
     private final URI rest;
     private final Duration requestTimeout;
     private final HttpClient client;
-    private final WeightBudget budget;
+    private final RequestBudget budget;
 
     BinanceRest(URI rest, int weightPerMinute) {
         this(rest, weightPerMinute, CONNECT_TIMEOUT, REQUEST_TIMEOUT);
@@ -53,17 +56,17 @@ final class BinanceRest implements AutoCloseable {
         this.rest = rest;
         this.requestTimeout = requestTimeout;
         this.client = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
-        this.budget = new WeightBudget(weightPerMinute, System::nanoTime);
+        this.budget = new RequestBudget(weightPerMinute, System::nanoTime);
     }
 
-    /** Every spot pair Binance lists as trading, in Binance's order. */
-    List<Instrument> instruments() throws IOException, InterruptedException {
+    @Override
+    public List<Instrument> instruments() throws IOException, InterruptedException {
         return get("/api/v3/exchangeInfo?symbolStatus=TRADING&showPermissionSets=false", PAIR_LIST_WEIGHT,
                 "pair list", BinanceRest::readPairList);
     }
 
-    /** As {@link com.itwillf.core.market.ExchangeAdapter#candles}. */
-    Candles candles(Instrument pair, long fromMs, long toMs) throws IOException, InterruptedException {
+    @Override
+    public Candles candles(Instrument pair, long fromMs, long toMs) throws IOException, InterruptedException {
         SortedMap<Long, Bar> minutes = new TreeMap<>();
         if (toMs > fromMs) {
             // Binance includes endTime.
@@ -73,8 +76,8 @@ final class BinanceRest implements AutoCloseable {
         return new Candles(pair, minutes);
     }
 
-    /** As {@link com.itwillf.core.market.ExchangeAdapter#firstTradedMs}. */
-    OptionalLong firstTradedMs(Instrument pair) throws IOException, InterruptedException {
+    @Override
+    public OptionalLong firstTradedMs(Instrument pair) throws IOException, InterruptedException {
         SortedMap<Long, Bar> first = get(klines(pair) + "&startTime=0&limit=1", CANDLES_WEIGHT, "candles",
                 BinanceRest::readCandles);
         return first.isEmpty() ? OptionalLong.empty() : OptionalLong.of(first.firstKey());
@@ -100,7 +103,7 @@ final class BinanceRest implements AutoCloseable {
             if (status == 429 || status == 418) {
                 Duration retryAfter = retryAfter(response);
                 budget.blockedFor(retryAfter);
-                throw new RateLimitedException(status, retryAfter);
+                throw new RateLimitedException("Binance", status, retryAfter);
             }
             if (status != 200) {
                 throw new IOException("Binance " + what + ": status " + status);

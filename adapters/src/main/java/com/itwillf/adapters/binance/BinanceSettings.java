@@ -1,5 +1,6 @@
 package com.itwillf.adapters.binance;
 
+import com.itwillf.adapters.common.StreamSettings;
 import java.net.URI;
 import java.time.Duration;
 
@@ -29,5 +30,10 @@ public record BinanceSettings(URI rest, URI stream, int pairsPerConnection, Dura
                 Duration.ofSeconds(5), Duration.ofSeconds(45), Duration.ofSeconds(5), Duration.ofSeconds(10),
                 Duration.ofSeconds(1), Duration.ofSeconds(60), Duration.ofMillis(300),
                 3_000); // Half of Binance's limit of 6,000.
+    }
+
+    StreamSettings streaming() {
+        return new StreamSettings(stream, pairsPerConnection, refresh, rotateAfter, overlap, silence, quiet,
+                answer, null, backoffMin, backoffMax, messageInterval);
     }
 }

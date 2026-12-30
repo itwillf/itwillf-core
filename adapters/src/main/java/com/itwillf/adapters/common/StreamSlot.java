@@ -1,4 +1,4 @@
-package com.itwillf.adapters.binance;
+package com.itwillf.adapters.common;
 
 import com.itwillf.core.market.ConnectionState;
 import com.itwillf.core.market.Gap;
@@ -30,17 +30,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * without a loss, {@code next} is opened beside it. Its trades are held back until it takes over,
  * because either socket can be ahead of the other, which would look like missing trades.
  */
-final class BinanceSlot implements BinanceSocket.Owner {
+final class StreamSlot implements StreamSocket.Owner {
 
-    private static final System.Logger LOG = System.getLogger(BinanceSlot.class.getName());
-    private static final int STREAMS_PER_MESSAGE = 100;
+    private static final System.Logger LOG = System.getLogger(StreamSlot.class.getName());
     private static final int MAX_HELD_TRADES = 200_000;
     private static final Duration MAX_ROTATION_SPREAD = Duration.ofMinutes(30);
     private static final Duration LOG_INTERVAL = Duration.ofMinutes(1);
     private static final double GOLDEN_RATIO = 0.618033988749895;
 
     private final int number;
-    private final BinanceSettings settings;
+    private final Protocol protocol;
+    private final StreamSettings settings;
     private final MarketListener listener;
     private final HttpClient client;
     private final Turns turns;
@@ -52,8 +52,8 @@ final class BinanceSlot implements BinanceSocket.Owner {
     private final AtomicBoolean updating = new AtomicBoolean();
 
     private final Map<String, Pair> pairs = new LinkedHashMap<>();
-    private BinanceSocket active;
-    private BinanceSocket next;
+    private StreamSocket active;
+    private StreamSocket next;
     /** Trades that arrived on {@code next}, in order. */
     private List<Held> held = new ArrayList<>();
     /** Opens the next socket. Null if that is not planned. */
@@ -76,23 +76,25 @@ final class BinanceSlot implements BinanceSocket.Owner {
         boolean counting;
         /** The last trade passed on. */
         long lastId = Long.MIN_VALUE;
-        /** Its time, as Binance gave it. Only good for recognising a repetition. */
+        /** Its time, as the exchange gave it. Only good for recognising a repetition. */
         long lastIdMs = -1;
         /** Up to when trades were passed on. Never later than the clock here, whatever a trade says. */
         long lastTradeMs = -1;
         /** With how many pairs, at most, it shares a subscription message. */
-        int batch = STREAMS_PER_MESSAGE;
+        int batch;
 
-        Pair(Instrument instrument) {
+        Pair(Instrument instrument, int batch) {
             this.instrument = instrument;
+            this.batch = batch;
         }
     }
 
-    private record Held(BinanceSocket.Subscription subscription, Trade trade, long receivedMs) {}
+    private record Held(StreamSocket.Subscription subscription, Trade trade, long receivedMs) {}
 
-    BinanceSlot(int number, BinanceSettings settings, MarketListener listener, HttpClient client,
-            Turns turns) {
+    StreamSlot(int number, Protocol protocol, StreamSettings settings, MarketListener listener,
+            HttpClient client, Turns turns) {
         this.number = number;
+        this.protocol = protocol;
         this.settings = settings;
         this.listener = listener;
         this.client = client;
@@ -152,15 +154,16 @@ final class BinanceSlot implements BinanceSocket.Owner {
             }
         });
         gone.forEach(pairs::remove);
-        listed.forEach((symbol, instrument) -> pairs.computeIfAbsent(symbol, s -> new Pair(instrument)));
+        listed.forEach((symbol, instrument) -> pairs.computeIfAbsent(symbol,
+                s -> new Pair(instrument, protocol.pairsPerRequest())));
         if (!dropped.isEmpty()) {
             tell(() -> listener.onDropped(number, dropped));
         }
-        for (BinanceSocket socket : new BinanceSocket[] {active, next}) {
+        for (StreamSocket socket : new StreamSocket[] {active, next}) {
             if (socket != null && socket.isOpen()) {
-                for (int from = 0; from < gone.size(); from += STREAMS_PER_MESSAGE) {
-                    socket.unsubscribe(gone.subList(from,
-                            Math.min(gone.size(), from + STREAMS_PER_MESSAGE)));
+                int most = protocol.pairsPerRequest();
+                for (int from = 0; from < gone.size(); from += most) {
+                    socket.unsubscribe(gone.subList(from, Math.min(gone.size(), from + most)));
                 }
                 subscribe(socket);
             }
@@ -171,7 +174,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
     }
 
     /** Subscribes to every pair the socket does not have. */
-    private void subscribe(BinanceSocket socket) {
+    private void subscribe(StreamSocket socket) {
         // A pair that was refused must not take many others with it again.
         Map<Integer, List<String>> batches = new TreeMap<>();
         pairs.forEach((symbol, pair) -> {
@@ -193,7 +196,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
 
     private void open() {
         reopening = null;
-        BinanceSocket socket = new BinanceSocket(this, turns, settings);
+        StreamSocket socket = new StreamSocket(this, turns, protocol, settings);
         if (active == null) {
             active = socket;
         } else {
@@ -207,7 +210,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
     }
 
     @Override
-    public void opened(BinanceSocket socket) {
+    public void opened(StreamSocket socket) {
         subscribe(socket);
         socket.whenLasted(rotateAfter, () -> {
             if (socket == active && next == null && reopening == null) {
@@ -219,8 +222,9 @@ final class BinanceSlot implements BinanceSocket.Owner {
     }
 
     @Override
-    public void leaving(BinanceSocket socket) {
-        LOG.log(System.Logger.Level.INFO, "Binance is about to close connection {0}", number);
+    public void leaving(StreamSocket socket) {
+        LOG.log(System.Logger.Level.INFO, "{0} is about to close connection {1}",
+                StreamingAdapter.nameInLogs(protocol), number);
         if (socket == active) {
             replaceLeaving();
         }
@@ -239,15 +243,16 @@ final class BinanceSlot implements BinanceSocket.Owner {
     }
 
     @Override
-    public void answered(BinanceSocket socket, List<String> symbols, boolean accepted) {
+    public void answered(StreamSocket socket, List<String> symbols, boolean accepted) {
         if (accepted) {
-            symbols.forEach(symbol -> pairs.get(symbol).batch = STREAMS_PER_MESSAGE);
+            symbols.forEach(symbol -> pairs.get(symbol).batch = protocol.pairsPerRequest());
             if (socket == active) {
                 cover(symbols);
             }
         } else {
-            LOG.log(System.Logger.Level.WARNING, "Binance refused a request for {0} pairs on connection {1}: {2}",
-                    symbols.size(), number, printable(String.join(" ", symbols)));
+            LOG.log(System.Logger.Level.WARNING, "{0} refused a request for {1} pairs on connection {2}: {3}",
+                    StreamingAdapter.nameInLogs(protocol), symbols.size(), number,
+                    printable(String.join(" ", symbols)));
             boolean covered = false;
             for (String symbol : symbols) {
                 Pair pair = pairs.get(symbol);
@@ -265,7 +270,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
     }
 
     /** Acts once nothing is left to ask for. */
-    private void checkSettled(BinanceSocket socket) {
+    private void checkSettled(StreamSocket socket) {
         if (!socket.isSettled()) {
             return;
         }
@@ -289,7 +294,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
             if (active.isCompleteUntil(settledNanos)) {
                 takeOver();
             } else if (active.isOverdue(ping)) {
-                BinanceSocket old = active;
+                StreamSocket old = active;
                 old.discard();
                 failed(old, "it did not answer a ping");
             } else {
@@ -299,16 +304,22 @@ final class BinanceSlot implements BinanceSocket.Owner {
     }
 
     @Override
-    public void traded(BinanceSocket socket, BinanceSocket.Subscription subscription, Trade trade,
+    public void traded(StreamSocket socket, StreamSocket.Subscription subscription, List<Trade> trades,
             long receivedMs) {
         if (socket == next) {
-            held.add(new Held(subscription, trade, receivedMs));
+            trades.forEach(trade -> held.add(new Held(subscription, trade, receivedMs)));
             if (held.size() > MAX_HELD_TRADES) {
                 LOG.log(System.Logger.Level.WARNING, "Connection {0} is replaced early: too many trades", number);
                 takeOver();
             }
-        } else if (!deliver(trade, receivedMs)) {
-            tell(() -> listener.onAlive(number, receivedMs));
+        } else {
+            boolean delivered = false;
+            for (Trade trade : trades) {
+                delivered |= deliver(trade, receivedMs);
+            }
+            if (!delivered) {
+                tell(() -> listener.onAlive(number, receivedMs));
+            }
         }
     }
 
@@ -321,7 +332,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
         if (pair.counting && trade.id() - 1 > pair.lastId) {
             // A time far ahead is not believable, and would leave the pair unknown until then.
             long tradeMs = Math.min(trade.timeMs(), receivedMs + SecondBars.MAX_AHEAD_MS);
-            Gap gap = new Gap("binance", Set.of(trade.symbol()),
+            Gap gap = new Gap(protocol.exchange(), Set.of(trade.symbol()),
                     Math.min(pair.lastTradeMs, tradeMs), Math.max(pair.lastTradeMs, tradeMs));
             tell(() -> listener.onGap(number, gap));
         }
@@ -334,7 +345,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
     }
 
     @Override
-    public void alive(BinanceSocket socket, long receivedMs) {
+    public void alive(StreamSocket socket, long receivedMs) {
         // The next socket cannot vouch for what the active one has yet to deliver.
         if (socket == active) {
             tell(() -> listener.onAlive(number, receivedMs));
@@ -342,13 +353,13 @@ final class BinanceSlot implements BinanceSocket.Owner {
     }
 
     @Override
-    public void unreadable(BinanceSocket socket, String text, IOException why) {
+    public void unreadable(StreamSocket socket, String text, IOException why) {
         logSometimes("Unreadable message on connection " + number + ": "
                 + printable(text.substring(0, Math.min(text.length(), 200))), why);
     }
 
     @Override
-    public void failed(BinanceSocket socket, String why) {
+    public void failed(StreamSocket socket, String why) {
         LOG.log(System.Logger.Level.WARNING, "Connection {0} lost its {1} socket: {2}", number,
                 socket == active ? "active" : "next", printable(why));
         if (socket.lasted(settings.backoffMax())) {
@@ -377,7 +388,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
      * began to receive the pair.
      */
     private void takeOver() {
-        BinanceSocket old = active;
+        StreamSocket old = active;
         old.discard();
         active = next;
         next = null;
@@ -395,7 +406,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
         List<Pair> lost = new ArrayList<>();
         List<String> found = new ArrayList<>();
         pairs.forEach((symbol, pair) -> {
-            BinanceSocket.Subscription subscription = active.accepted(symbol);
+            StreamSocket.Subscription subscription = active.accepted(symbol);
             boolean unbroken = subscription != null && (pair.counting && traded.contains(symbol)
                     || old.isCompleteUntil(subscription.acceptedNanos()));
             if (pair.covered && !unbroken) {
@@ -430,7 +441,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
             }
         }
         if (!symbols.isEmpty()) {
-            Gap gap = new Gap("binance", symbols, lastMessageMs, Gap.OPEN);
+            Gap gap = new Gap(protocol.exchange(), symbols, lastMessageMs, Gap.OPEN);
             tell(() -> listener.onGap(number, gap));
         }
     }
@@ -452,7 +463,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
     private void report(boolean now) {
         if (up == null || up != now) {
             up = now;
-            tell(() -> listener.onConnection(new ConnectionState("binance", number, now)));
+            tell(() -> listener.onConnection(new ConnectionState(protocol.exchange(), number, now)));
         }
     }
 
@@ -480,7 +491,7 @@ final class BinanceSlot implements BinanceSocket.Owner {
         suppressedLogs = 0;
     }
 
-    /** What Binance sends is untrusted: no control characters or broken surrogates in the log. */
+    /** What an exchange sends is untrusted: no control characters or broken surrogates in the log. */
     private static String printable(String text) {
         return text.replaceAll("\\p{C}", "?");
     }

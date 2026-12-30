@@ -1,4 +1,4 @@
-package com.itwillf.adapters.binance;
+package com.itwillf.adapters.common;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -9,7 +9,7 @@ import java.util.function.LongSupplier;
  * The request weight that may be used in any minute. Those who wait for it are served in the order
  * in which they came, so that small requests cannot starve a large one. Thread-safe.
  */
-final class WeightBudget {
+public final class RequestBudget {
 
     private static final long MINUTE_NANOS = Duration.ofMinutes(1).toNanos();
     private static final long LOOK_AGAIN_MS = 50;
@@ -26,7 +26,7 @@ final class WeightBudget {
     private long blockedUntilNanos;
     private boolean closed;
 
-    WeightBudget(int perMinute, LongSupplier nanoTime) {
+    public RequestBudget(int perMinute, LongSupplier nanoTime) {
         this.perMinute = perMinute;
         this.nanoTime = nanoTime;
         this.blockedUntilNanos = nanoTime.getAsLong();
@@ -37,7 +37,7 @@ final class WeightBudget {
      *
      * @throws InterruptedException if interrupted, or once the budget is closed
      */
-    synchronized void take(int weight) throws InterruptedException {
+    public synchronized void take(int weight) throws InterruptedException {
         if (weight > perMinute) {
             throw new IllegalArgumentException("weight " + weight + " is above " + perMinute + " a minute");
         }
@@ -66,7 +66,7 @@ final class WeightBudget {
     }
 
     /** Nothing passes for this long. For after a 429 or 418. */
-    synchronized void blockedFor(Duration time) {
+    public synchronized void blockedFor(Duration time) {
         long until = nanoTime.getAsLong() + time.toNanos();
         if (until - blockedUntilNanos > 0) {
             blockedUntilNanos = until;
@@ -74,7 +74,7 @@ final class WeightBudget {
     }
 
     /** Ends every wait, now and later. */
-    synchronized void close() {
+    public synchronized void close() {
         closed = true;
         notifyAll();
     }

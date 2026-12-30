@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.itwillf.adapters.common.RateLimitedException;
 import com.itwillf.core.market.Bar;
 import com.itwillf.core.market.Candles;
 import com.itwillf.core.market.Instrument;

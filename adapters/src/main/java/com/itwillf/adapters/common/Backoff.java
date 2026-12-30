@@ -1,4 +1,4 @@
-package com.itwillf.adapters.binance;
+package com.itwillf.adapters.common;
 
 import java.time.Duration;
 import java.util.concurrent.ThreadLocalRandom;

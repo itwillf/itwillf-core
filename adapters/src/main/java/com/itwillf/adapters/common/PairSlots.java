@@ -1,4 +1,4 @@
-package com.itwillf.adapters.binance;
+package com.itwillf.adapters.common;
 
 import com.itwillf.core.market.Instrument;
 import java.util.ArrayList;
