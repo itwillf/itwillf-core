@@ -35,10 +35,8 @@ trackers:
 # Tickers that are the same coin on every exchange, whatever their prices say, and tickers that never
 # are. For all others the prices decide. Tickers are the names after the renames below: BEAMX, not BEAM.
 #
-# INIT: within 2% on both exchanges until 19 December 2026, three days after its chain was halted. Since
-# then it is 8 to 35% cheaper on Bybit (medians of a day), so its prices would not join it.
 # USDT/AED and USDT/BRL: what a dollar costs there. They hardly trade on Bybit, so that would take days.
-joined: [INIT, USDT/AED, USDT/BRL]
+joined: [USDT/AED, USDT/BRL]
 separate: []
 
 binance:

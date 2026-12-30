@@ -121,7 +121,7 @@ class CoinsFileTest {
     /** Their prices cannot tell: docs/tuning/2027-01-step-4.md. */
     @Test
     void theRealFileJoinsWhatPricesDoNot() {
-        assertEquals(Set.of("INIT", "USDT/AED", "USDT/BRL"), coins.joined());
+        assertEquals(Set.of("USDT/AED", "USDT/BRL"), coins.joined());
         assertEquals(Set.of(), coins.separate());
     }
 
