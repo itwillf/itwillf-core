@@ -68,7 +68,8 @@ final class LeadPrice {
         direction = event.direction();
         windowSeconds = event.windowSeconds();
         startPrice = memory.startPrices().get(symbol);
-        price = startPrice * (1 + event.priceChangePct() / 100);
+        price = event.price() != null
+                ? event.price() : startPrice * (1 + event.priceChangePct() / 100);
         readMs = event.updatedAt().toEpochMilli();
         peakPrice = memory.peakPrice();
         peakVolume = memory.peakVolume();

@@ -387,7 +387,7 @@ class EventBookTest {
     private static TrackedEvent endedAlert(int id, int alerted) {
         Event event = new Event(new UUID(9, id), 5, "OLD" + id, Level.ALERT, Phase.OVER,
                 Direction.UP, "h", at(alerted), at(alerted), at(alerted), at(alerted + 300),
-                at(alerted + 300), EndReason.QUIET, 1, 1, null, 10, null, 12,
+                at(alerted + 300), EndReason.QUIET, null, null, 1, 1, null, 10, null, 12,
                 List.of(new Venue("binance", "OLDUSDT", 1, null, "u")), null, "u", null, false);
         return new TrackedEvent(event, new EventMemory("OLDUSDT", Map.of("OLDUSDT", 1.0), 1, 0,
                 ms(alerted), ms(alerted), EventMemory.NOT_INTERRUPTED, Map.of(), 0, 0,
@@ -1328,6 +1328,41 @@ class EventBookTest {
         assertEquals(at(20), lastEvent().startedAt());
     }
 
+    @Test
+    void theDollarPricesComeWithEachReport() {
+        second(10, 108, from(100, move(XYZ, 10, 0.08, 8)));
+        assertEquals(100, lastEvent().startPrice());
+        assertEquals(108, lastEvent().price());
+
+        second(12, 104);
+
+        assertEquals(100, lastEvent().startPrice());
+        assertEquals(104, lastEvent().price());
+        assertEquals(4, lastEvent().priceChangePct(), 1e-9);
+        assertEquals(8, lastEvent().peakPriceChangePct(), 1e-9);
+    }
+
+    @Test
+    void anEventStoredWithoutPricesGetsThemAfterARestart() {
+        pump(8);
+        TrackedEvent stored = last();
+        book = newBook(2);
+        book.resume(List.of(new TrackedEvent(withoutPrices(stored.event()), stored.memory())));
+
+        second(12, 104);
+
+        assertEquals(100, lastEvent().startPrice());
+        assertEquals(104, lastEvent().price());
+    }
+
+    private static Event withoutPrices(Event e) {
+        return new Event(e.id(), e.revision(), e.coin(), e.level(), e.phase(), e.direction(),
+                e.headline(), e.startedAt(), e.detectedAt(), e.alertedAt(), e.updatedAt(),
+                e.endedAt(), e.endReason(), null, null, e.priceChangePct(), e.peakPriceChangePct(),
+                e.volumeMultiple(), e.windowSeconds(), e.buySharePct(), e.strength(), e.venues(),
+                e.market(), e.chartUrl(), e.listedAt(), e.dataInterrupted());
+    }
+
     /** Sums of volumes may differ by the last digit. */
     private static void assertSameEvent(Event expected, Event actual, String message) {
         assertEquals(expected.buySharePct(), actual.buySharePct(), 1e-6, message);
@@ -1337,7 +1372,7 @@ class EventBookTest {
     private static Event withoutShare(Event e) {
         return new Event(e.id(), e.revision(), e.coin(), e.level(), e.phase(), e.direction(),
                 e.headline(), e.startedAt(), e.detectedAt(), e.alertedAt(), e.updatedAt(),
-                e.endedAt(), e.endReason(), e.priceChangePct(), e.peakPriceChangePct(),
+                e.endedAt(), e.endReason(), e.startPrice(), e.price(), e.priceChangePct(), e.peakPriceChangePct(),
                 e.volumeMultiple(), e.windowSeconds(), null, e.strength(), e.venues(),
                 e.market(), e.chartUrl(), e.listedAt(), e.dataInterrupted());
     }

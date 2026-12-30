@@ -197,7 +197,7 @@ The start is the beginning of the window that first detected the move, and stays
 
 ### 7.5 Event record
 
-`id`, `revision`, `coin`, `level`, `phase`, `direction` (up, down, none), `headline`, `startedAt`, `detectedAt`, `alertedAt`, `updatedAt`, `endedAt`, `endReason`, `priceChangePct`, `peakPriceChangePct`, `volumeMultiple`, `windowSeconds`, `buySharePct`, `strength`, `venues` (exchange, pair, price change, volume multiple, link), `market` (median change, BTC change, ETH change over the event), `chartUrl`, `listedAt` (for new listings), `dataInterrupted`.
+`id`, `revision`, `coin`, `level`, `phase`, `direction` (up, down, none), `headline`, `startedAt`, `detectedAt`, `alertedAt`, `updatedAt`, `endedAt`, `endReason`, `startPrice` and `price` (of the leading pair, in dollars; missing in events stored before 2026-12-30), `priceChangePct`, `peakPriceChangePct`, `volumeMultiple`, `windowSeconds`, `buySharePct`, `strength`, `venues` (exchange, pair, price change, volume multiple, link), `market` (median change, BTC change, ETH change over the event), `chartUrl`, `listedAt` (for new listings), `dataInterrupted`.
 
 Every change writes a new revision. Revisions are one global increasing number, assigned by the single active publisher. Small numeric changes are written at most every 2 seconds per event; phase and level changes are written at once.
 

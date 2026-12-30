@@ -354,8 +354,8 @@ final class CoinEvent {
     private Event event(long nowMs, Prices prices) {
         return new Event(id, 0, coin, level, phase(), direction(), headline,
                 Instant.ofEpochMilli(startMs), Instant.ofEpochMilli(detectedMs), alertedAt,
-                Instant.ofEpochMilli(nowMs), endedAt, endReason, lead.changePct(),
-                lead.peakChangePct(), multiple, lead.windowSeconds(), lead.buySharePct(), strength,
+                Instant.ofEpochMilli(nowMs), endedAt, endReason, lead.startPrice(),
+                lead.price(), lead.changePct(), lead.peakChangePct(), multiple, lead.windowSeconds(), lead.buySharePct(), strength,
                 currentVenues(prices), market.changes(prices), chartUrl, listedAt,
                 isInterrupted());
     }

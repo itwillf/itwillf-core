@@ -42,7 +42,7 @@ public final class EventSamples {
                 id, 0, coin, level, phase, Direction.UP,
                 "\uD83D\uDD3A Unusual buying on " + coin,
                 startedAt, startedAt, level == Level.ALERT ? updatedAt : null,
-                updatedAt, endedAt, endReason,
+                updatedAt, endedAt, endReason, 0.5, 0.59,
                 18.0, 18.0, 12.0,
                 300, 70.0, 5.0,
                 venues, new Market(0.1, 0.3, 0.2),

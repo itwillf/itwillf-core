@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -137,6 +138,17 @@ class EventStoreTest {
         var latest = store.latest(50);
         assertEquals(1, latest.size());
         assertEquals(update.withRevision(2), EventJson.readEvent(latest.get(0).json()));
+    }
+
+    @Test
+    void anEventFromBeforeItHadPricesCanBeRead() throws SQLException {
+        store.claim().publish(List.of(building(A, 0)));
+        execute("update event set body = body - 'startPrice' - 'price'");
+
+        Event event = EventJson.readEvent(store.latest(1).getFirst().json());
+
+        assertNull(event.startPrice());
+        assertNull(event.price());
     }
 
     @Test
@@ -484,7 +496,8 @@ class EventStoreTest {
             // Every other field is as it was, so the page can read it as before.
             assertEquals(new Event(before.id(), stored.revision(), before.coin(), before.level(), Phase.OVER,
                     before.direction(), before.headline(), before.startedAt(), before.detectedAt(),
-                    before.alertedAt(), now, now, EndReason.DATA_LOST, before.priceChangePct(),
+                    before.alertedAt(), now, now, EndReason.DATA_LOST, before.startPrice(),
+                    before.price(), before.priceChangePct(),
                     before.peakPriceChangePct(), before.volumeMultiple(), before.windowSeconds(),
                     before.buySharePct(), before.strength(), before.venues(), before.market(),
                     before.chartUrl(), before.listedAt(), false), event);
