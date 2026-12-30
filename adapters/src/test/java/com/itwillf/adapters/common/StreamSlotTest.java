@@ -63,6 +63,8 @@ class StreamSlotTest {
     private Duration quiet = Duration.ofSeconds(1);
     private Duration keepAlive;
     private Duration messageInterval = Duration.ofMillis(20);
+    /** Also how long a pair must be readable before it is covered again. */
+    private Duration backoffMax = Duration.ofSeconds(1);
 
     @AfterEach
     void close() {
@@ -78,7 +80,7 @@ class StreamSlotTest {
     private StreamSettings settings() {
         return new StreamSettings(server.settings().stream(), 400, Duration.ofMillis(200), rotateAfter, overlap,
                 Duration.ofSeconds(5), quiet, Duration.ofSeconds(1), keepAlive, Duration.ofMillis(100),
-                Duration.ofSeconds(1), messageInterval);
+                backoffMax, messageInterval);
     }
 
     /** Starts, and waits until the pairs are covered and the connection is up. */
@@ -91,6 +93,11 @@ class StreamSlotTest {
 
     private void trade(long id) {
         server.trade(A, 2.0, 3.0, Side.BUY, id);
+    }
+
+    /** A message with trades of A, made now. Their time must not depend on when a connection reads them. */
+    private static String several(String ids) {
+        return "several " + A + " " + System.currentTimeMillis() + " " + ids;
     }
 
     private List<Gap> gaps() {
@@ -363,9 +370,15 @@ class StreamSlotTest {
         assertEquals(2, coveredTimes(A));
     }
 
+    /**
+     * A cut during a pause in reading is only noticed by an unanswered ping, up to 2 s later here. As
+     * in the live settings, a recovery takes longer. If it did not, the pair would rightly be covered
+     * on the dead connection first, and once more on the next.
+     */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aConnectionChangeCoversAPairThatWaitsForItsRecovery(boolean orderly) {
+        backoffMax = Duration.ofSeconds(4);
         watch();
         makeAWaitForItsRecovery();
 
@@ -375,7 +388,7 @@ class StreamSlotTest {
             server.cutConnections();
         }
         listener.awaitCovered(A, 3);
-        sleep(1_500); // The time for the recovery comes and goes.
+        sleep(backoffMax.toMillis() + 500); // The time for the recovery comes and goes.
         trade(90);
         listener.awaitTrade(A, 90);
 
@@ -458,7 +471,7 @@ class StreamSlotTest {
         server.announceShutdown();
         FakeBinance.await("subscription", () -> server.connections() == 2 && server.isSubscribed(1, A));
         server.sendTo(0, "unreadable " + A);
-        server.sendTo(1, "several " + A + " 7");
+        server.sendTo(1, several("7"));
         ids.forEach(this::trade);
 
         FakeBinance.await("replacement", () -> server.isClosed(0));
@@ -474,15 +487,15 @@ class StreamSlotTest {
     void repetitionsAmongTheTradesOfOneMessageAreDropped() {
         overlap = Duration.ofSeconds(1);
         watch();
-        server.sendToAll("several " + A + " 50,20,70");
-        server.sendToAll("several " + A + " 20,90,70,90,10");
+        server.sendToAll(several("50,20,70"));
+        server.sendToAll(several("20,90,70,90,10"));
         listener.awaitTrade(A, 10);
         assertEquals(List.of(50L, 20L, 70L, 90L, 10L), listener.ids(A));
 
         server.announceShutdown();
         FakeBinance.await("subscription", () -> server.connections() == 2 && server.isSubscribed(1, A));
-        server.sendToAll("several " + A + " 10,40,30");
-        server.sendTo(1, "several " + A + " 40,30,60,60,80");
+        server.sendToAll(several("10,40,30"));
+        server.sendTo(1, several("40,30,60,60,80"));
         FakeBinance.await("replacement", () -> server.isClosed(0));
         trade(3);
         listener.awaitTrade(A, 3);
@@ -510,7 +523,7 @@ class StreamSlotTest {
         private static final Pattern TRADE =
                 Pattern.compile("\"s\":\"(\\w+)\",\"a\":(\\d+),.*\"T\":(\\d+)");
         private static final Pattern REPLY = Pattern.compile("\\{\"result\":null,\"id\":(\\d+)}");
-        private static final Pattern SEVERAL = Pattern.compile("several (\\w+) (.+)");
+        private static final Pattern SEVERAL = Pattern.compile("several (\\w+) (\\d+) (.+)");
         private static final Pattern UNREADABLE = Pattern.compile("unreadable (\\w*)");
         /** The server answers every request alike, so the id tells the pings apart. */
         private static final long FIRST_PING = 1_000_000;
@@ -537,9 +550,9 @@ class StreamSlotTest {
             }
             Matcher several = SEVERAL.matcher(text);
             if (several.matches()) {
-                return new StreamMessage.Trades(Stream.of(several.group(2).split(","))
+                return new StreamMessage.Trades(Stream.of(several.group(3).split(","))
                         .map(id -> new Trade("test", several.group(1), 2.0, 3.0, Side.BUY,
-                                System.currentTimeMillis(), Long.parseLong(id))).toList());
+                                Long.parseLong(several.group(2)), Long.parseLong(id))).toList());
             }
             Matcher unreadable = UNREADABLE.matcher(text);
             if (unreadable.matches()) {
