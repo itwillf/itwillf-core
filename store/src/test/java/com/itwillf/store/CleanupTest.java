@@ -1,5 +1,6 @@
 package com.itwillf.store;
 
+import com.itwillf.core.coin.CoinLink;
 import com.itwillf.core.event.EventMemory;
 import com.itwillf.core.event.Level;
 import com.itwillf.core.event.Phase;
@@ -99,6 +100,17 @@ class CleanupTest {
 
         assertEquals("1", query("select count(*) from event"));
         assertEquals("1", query("select count(*) from event_revision"));
+    }
+
+    @Test
+    void neverDeletesCoinLinks() throws SQLException {
+        new EventStore(pool).claim().link(new CoinLink("ABC", "binance", "bybit",
+                NOW.minus(Duration.ofDays(400)), 1, 1));
+        addBars(10, Duration.ofHours(1), 10);
+
+        assertEquals(1, new Cleanup(pool, 1).run(NOW));
+
+        assertEquals("1", query("select count(*) from coin_link"));
     }
 
     @Test

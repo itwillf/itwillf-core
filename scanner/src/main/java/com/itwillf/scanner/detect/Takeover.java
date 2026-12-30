@@ -35,7 +35,6 @@ public final class Takeover {
     /** Events that ended within this time may still go on. */
     private static final Duration RESUMABLE = Duration.ofHours(1);
 
-    private final String exchange;
     private final EventStore store;
     private final Clock clock;
 
@@ -44,8 +43,7 @@ public final class Takeover {
     /** When this scanner found itself replaced. Null if it is not. Used by the publishing thread. */
     private Instant replacedAt;
 
-    public Takeover(String exchange, EventStore store, Clock clock) {
-        this.exchange = requireNonNull(exchange, "exchange");
+    public Takeover(EventStore store, Clock clock) {
         this.store = requireNonNull(store, "store");
         this.clock = requireNonNull(clock, "clock");
     }
@@ -64,7 +62,7 @@ public final class Takeover {
         Optional<Instant> heardAt = readableHeartbeat();
         Instant now = clock.instant();
         boolean goesOn = heardAt.isPresent() && Duration.between(heardAt.get(), now).compareTo(MAX_PAUSE) <= 0;
-        List<TrackedEvent> events = store.resumable(exchange, now.minus(RESUMABLE)).stream()
+        List<TrackedEvent> events = store.resumable(now.minus(RESUMABLE)).stream()
                 .filter(tracked -> goesOn || tracked.event().endReason() != null)
                 .toList();
         Set<UUID> known = new HashSet<>();
@@ -139,7 +137,7 @@ public final class Takeover {
     }
 
     private void endLost(Publisher claimed, Set<UUID> known) {
-        int ended = claimed.endLost(exchange, known, clock.instant());
+        int ended = claimed.endLost(known, clock.instant());
         if (ended > 0) {
             log.warn("Ended {} open events that nobody can go on with", ended);
         }

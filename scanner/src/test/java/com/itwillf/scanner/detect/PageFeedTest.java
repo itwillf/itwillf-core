@@ -209,7 +209,7 @@ class PageFeedTest {
     void thePublisherKeepsItUpToDateBeforeAndAfterItTakesOver() throws Exception {
         var before = store.claim();
         before.publish(List.of(event(1)));
-        try (var publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), feed)) {
+        try (var publisher = new EventPublisher(new Takeover(store, Clock.systemUTC()), feed)) {
             publisher.start(Optional::empty);
             FakeBinance.await("the first read", feed::isReady);
             BufferedReader lines = follow("");

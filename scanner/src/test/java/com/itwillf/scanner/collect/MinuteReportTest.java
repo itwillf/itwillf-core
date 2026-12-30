@@ -33,7 +33,7 @@ class MinuteReportTest {
         Clock clock = Clock.systemUTC();
         try (var pool = Database.open("postgresql://me@localhost:1/db", 1);
              var writer = new HistoryWriter(new BarStore(pool), Duration.ofSeconds(1));
-             var publisher = new EventPublisher(new Takeover("binance", new EventStore(pool), clock),
+             var publisher = new EventPublisher(new Takeover(new EventStore(pool), clock),
                      new PageFeed(new EventStore(pool)))) {
             var watch = new LiveWatch(new MarketWatch("binance", SETTINGS, CoinsFile.read(Set.of("binance")).byExchange().get("binance"),
                     UUID::randomUUID, publisher::changed));

@@ -44,7 +44,7 @@ class EventPublisherTest {
 
     @BeforeEach
     void create() {
-        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), new PageFeed(store));
+        publisher = new EventPublisher(new Takeover(store, Clock.systemUTC()), new PageFeed(store));
         publisher.start(Optional::empty);
     }
 
@@ -72,7 +72,7 @@ class EventPublisherTest {
         assertEquals(Phase.PEAKING, stored.phase());
         assertEquals(START.plusSeconds(101), stored.updatedAt());
         assertEquals(1, stored.revision());
-        assertEquals(1, store.resumable("binance", START).size());
+        assertEquals(1, store.resumable(START).size());
         FakeBinance.await("good news", () -> output.getAll().contains("Publishing events again"));
         assertEquals(1, count(output, "Cannot publish"));
         // Not the address. Testcontainers and Flyway name it as well, but only in tests.
@@ -124,7 +124,7 @@ class EventPublisherTest {
     private void assertOneLineEach(CapturedOutput output, String table, String bad, String good, Doing meanwhile)
             throws Exception {
         publisher.close();
-        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), new PageFeed(store),
+        publisher = new EventPublisher(new Takeover(store, Clock.systemUTC()), new PageFeed(store),
                 Duration.ofMillis(50));
         execute("create function refuse() returns trigger language plpgsql as"
                 + " $$ begin raise exception 'made up' using errcode = '53100'; end $$");
@@ -179,7 +179,7 @@ class EventPublisherTest {
 
     private void assertOnlyThisOneIsDropped(TrackedEvent bad, CapturedOutput output) {
         publisher.close();
-        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), new PageFeed(store),
+        publisher = new EventPublisher(new Takeover(store, Clock.systemUTC()), new PageFeed(store),
                 Duration.ofSeconds(30));
         // All in one batch, and the bad one in the middle.
         for (int i = 0; i < 10; i++) {
@@ -210,7 +210,7 @@ class EventPublisherTest {
     @Test
     void aHeartbeatThatFailsHoldsUpNoEvent(CapturedOutput output) {
         publisher.close();
-        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), new PageFeed(store),
+        publisher = new EventPublisher(new Takeover(store, Clock.systemUTC()), new PageFeed(store),
                 Duration.ofMillis(50));
         publisher.start(() -> {
             throw new IllegalStateException("made up by the test");

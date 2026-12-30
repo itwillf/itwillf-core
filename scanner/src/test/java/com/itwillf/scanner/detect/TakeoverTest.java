@@ -49,7 +49,7 @@ class TakeoverTest {
     private volatile boolean youngBeats = true;
 
     private EventPublisher publisher() {
-        return new EventPublisher(new Takeover("binance", store, clock), new PageFeed(store), Duration.ofMillis(50));
+        return new EventPublisher(new Takeover(store, clock), new PageFeed(store), Duration.ofMillis(50));
     }
 
     @AfterEach

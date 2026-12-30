@@ -97,7 +97,7 @@ class CollectorConfiguration {
         @Bean
         @DependsOn("historyWriter")
         EventPublisher eventPublisher(@Qualifier("eventPool") HikariDataSource pool, PageFeed feed) {
-            return new EventPublisher(new Takeover(BINANCE, new EventStore(pool), Clock.systemUTC()), feed);
+            return new EventPublisher(new Takeover(new EventStore(pool), Clock.systemUTC()), feed);
         }
 
         @Bean

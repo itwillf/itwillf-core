@@ -1,5 +1,6 @@
 package com.itwillf.store;
 
+import com.itwillf.core.coin.CoinLink;
 import com.itwillf.core.event.EndReason;
 import com.itwillf.core.event.Event;
 import com.itwillf.core.event.Phase;
@@ -23,7 +24,7 @@ import javax.sql.DataSource;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Every write of events and of the scanner status. Each one is a single transaction that fails with
+ * Every write of events, of coin links and of the scanner status. Each one is a single transaction that fails with
  * {@link StalePublisherException} once a newer publisher has claimed the store.
  */
 public final class Publisher {
@@ -82,15 +83,15 @@ public final class Publisher {
     }
 
     /**
-     * Ends the events of this exchange that are open but not among {@code kept}, because nobody goes
-     * on with them, and forgets their memory. Returns how many. Works on the stored JSON, so that an
-     * event this version cannot read ends too and keeps every other field.
+     * Ends the events that are open but not among {@code kept}, because nobody goes on with them,
+     * and forgets their memory. Returns how many. Works on the stored JSON, so that an event this
+     * version cannot read ends too and keeps every other field.
      */
-    public int endLost(String exchange, Set<UUID> kept, Instant now) {
+    public int endLost(Set<UUID> kept, Instant now) {
         return EventStore.inTransaction(dataSource, connection -> {
             // First, so that no newer publisher changes them meanwhile.
             checkCurrent(connection);
-            Map<UUID, ObjectNode> lost = openEvents(connection, exchange);
+            Map<UUID, ObjectNode> lost = openEvents(connection);
             lost.keySet().removeAll(kept);
             if (lost.isEmpty()) {
                 return 0;
@@ -112,19 +113,16 @@ public final class Publisher {
         });
     }
 
-    private static Map<UUID, ObjectNode> openEvents(Connection connection, String exchange)
-            throws SQLException {
-        try (var statement = connection.prepareStatement("select id, body::text from event"
-                + " where phase <> 'over' and " + EventStore.OF_EXCHANGE + " order by started_at, id")) {
-            statement.setString(1, exchange);
-            try (var rows = statement.executeQuery()) {
-                var events = new LinkedHashMap<UUID, ObjectNode>();
-                while (rows.next()) {
-                    events.put(rows.getObject(1, UUID.class),
-                            (ObjectNode) EventJson.mapper().readTree(rows.getString(2)));
-                }
-                return events;
+    private static Map<UUID, ObjectNode> openEvents(Connection connection) throws SQLException {
+        try (var statement = connection.prepareStatement(
+                "select id, body::text from event where phase <> 'over' order by started_at, id");
+             var rows = statement.executeQuery()) {
+            var events = new LinkedHashMap<UUID, ObjectNode>();
+            while (rows.next()) {
+                events.put(rows.getObject(1, UUID.class),
+                        (ObjectNode) EventJson.mapper().readTree(rows.getString(2)));
             }
+            return events;
         }
     }
 
@@ -138,6 +136,25 @@ public final class Publisher {
             statement.setObject(4, id);
             statement.executeUpdate();
         }
+    }
+
+    /** Stores that the two are the same coin. A join that is stored already stays as it was. */
+    public void link(CoinLink link) {
+        EventStore.inTransaction(dataSource, connection -> {
+            checkCurrent(connection);
+            try (var statement = connection.prepareStatement(
+                    "insert into coin_link (ticker, exchange, other_exchange, joined_at, price, other_price)"
+                            + " values (?, ?, ?, ?, ?, ?) on conflict do nothing")) {
+                statement.setString(1, link.ticker());
+                statement.setString(2, link.exchange());
+                statement.setString(3, link.otherExchange());
+                setInstant(statement, 4, link.joinedAt());
+                statement.setDouble(5, link.price());
+                statement.setDouble(6, link.otherPrice());
+                statement.executeUpdate();
+            }
+            return null;
+        });
     }
 
     /** Replaces the scanner status. */

@@ -1,5 +1,6 @@
 package com.itwillf.store;
 
+import com.itwillf.core.coin.CoinLink;
 import com.itwillf.core.event.EndReason;
 import com.itwillf.core.event.Event;
 import com.itwillf.core.event.EventMemory;
@@ -206,7 +207,7 @@ class EventStoreTest {
         assertThrows(StalePublisherException.class, () -> old.publish(List.of(building(A, 0))));
         assertThrows(StalePublisherException.class, () -> old.publishTracked(List.of(tracked(building(A, 0)))));
         assertThrows(StalePublisherException.class, () -> old.heartbeat(status(0)));
-        assertThrows(StalePublisherException.class, () -> old.endLost("binance", Set.of(), START));
+        assertThrows(StalePublisherException.class, () -> old.endLost(Set.of(), START));
 
         assertEquals(0, store.currentRevision());
         assertEquals(List.of(), store.latest(50));
@@ -344,7 +345,7 @@ class EventStoreTest {
 
         assertEquals(List.of(1L, 2L), published.stream().map(Event::revision).toList());
         assertEquals(List.of(new TrackedEvent(published.get(0), full), new TrackedEvent(published.get(1), byPrice)),
-                store.resumable("binance", START));
+                store.resumable(START));
     }
 
     @Test
@@ -355,7 +356,7 @@ class EventStoreTest {
         var published = publisher.publishTracked(List.of(new TrackedEvent(building(A, 10), memory("ABCBTC"))));
 
         assertEquals(List.of(new TrackedEvent(published.get(0), memory("ABCBTC"))),
-                store.resumable("binance", START));
+                store.resumable(START));
     }
 
     @Test
@@ -377,23 +378,24 @@ class EventStoreTest {
                 tracked(sample(A, Level.MOVE, Phase.OVER, 0, 10)),
                 tracked(sample(B, Level.MOVE, Phase.OVER, 0, 12))));
 
-        assertEquals(List.of(B), resumableIds("binance", START.plusSeconds(11)));
-        assertEquals(List.of(A, B), resumableIds("binance", START));
-        assertEquals(List.of(), resumableIds("binance", START.plusSeconds(12)));
+        assertEquals(List.of(B), resumableIds(START.plusSeconds(11)));
+        assertEquals(List.of(A, B), resumableIds(START));
+        assertEquals(List.of(), resumableIds(START.plusSeconds(12)));
     }
 
     @Test
     void anOpenEventIsResumedHoweverOld() {
         store.claim().publishTracked(List.of(tracked(building(A, 0))));
 
-        assertEquals(List.of(A), resumableIds("binance", START.plusSeconds(1_000_000)));
+        assertEquals(List.of(A), resumableIds(START.plusSeconds(1_000_000)));
     }
 
     @Test
-    void onlyEventsOfTheExchangeAreResumed() {
-        store.claim().publishTracked(List.of(tracked(building(A, 0))));
+    void eventsOfEveryExchangeAreResumed() throws SQLException {
+        store.claim().publishTracked(List.of(tracked(building(A, 0)), tracked(building(B, 10))));
+        onlyOn(B, "bybit");
 
-        assertEquals(List.of(), resumableIds("kraken", START));
+        assertEquals(List.of(A, B), resumableIds(START));
     }
 
     @Test
@@ -402,7 +404,7 @@ class EventStoreTest {
         publisher.publish(List.of(building(A, 0)));
         publisher.publishTracked(List.of(tracked(building(B, 0))));
 
-        assertEquals(List.of(B), resumableIds("binance", START));
+        assertEquals(List.of(B), resumableIds(START));
     }
 
     @Test
@@ -426,7 +428,7 @@ class EventStoreTest {
             execute("update event set memory = '" + unreadable.get(i) + "' where id = '" + ids.get(i) + "'");
         }
 
-        var warnings = warningsWhile(() -> assertEquals(List.of(B), resumableIds("binance", START)));
+        var warnings = warningsWhile(() -> assertEquals(List.of(B), resumableIds(START)));
 
         assertEquals(unreadable.size(), warnings.size(), warnings.toString());
         for (int i = 0; i < ids.size(); i++) {
@@ -442,7 +444,7 @@ class EventStoreTest {
         store.claim().publishTracked(List.of(tracked(building(A, 0)), tracked(building(B, 0))));
         execute("update event set body = body || '{\"phase\":\"exploding\"}'::jsonb where id = '" + A + "'");
 
-        var warnings = warningsWhile(() -> assertEquals(List.of(B), resumableIds("binance", START)));
+        var warnings = warningsWhile(() -> assertEquals(List.of(B), resumableIds(START)));
 
         assertEquals(List.of("Cannot go on with event " + A + ": InvalidFormatException"), warnings);
     }
@@ -452,7 +454,7 @@ class EventStoreTest {
         store.claim().publishTracked(List.of(tracked(building(A, 0))));
         execute("update event set memory = memory || '{\"addedLater\":1}'::jsonb");
 
-        assertEquals(memory("ABCUSDT"), store.resumable("binance", START).get(0).memory());
+        assertEquals(memory("ABCUSDT"), store.resumable(START).get(0).memory());
     }
 
     @Test
@@ -484,9 +486,8 @@ class EventStoreTest {
                 + " where id = '" + newer + "'");
         Instant now = START.plusSeconds(100);
 
-        assertEquals(0, publisher.endLost("kraken", Set.of(), now));
-        assertEquals(3, publisher.endLost("binance", Set.of(B), now));
-        assertEquals(0, publisher.endLost("binance", Set.of(B), now));
+        assertEquals(3, publisher.endLost(Set.of(B), now));
+        assertEquals(0, publisher.endLost(Set.of(B), now));
 
         var ended = store.changedAfter(5, 50);
         assertEquals(Set.of(A, unreadable, newer), Set.copyOf(ids(ended)));
@@ -509,12 +510,96 @@ class EventStoreTest {
                 + " from event where id = '" + A + "'"));
         assertEquals("1", query("select body ->> 'addedLater' from event where id = '" + newer + "'"));
         assertEquals("3", query("select count(*) from event_revision where body ->> 'endReason' = 'data_lost'"));
-        assertEquals(List.of(B, over), resumableIds("binance", START));
+        assertEquals(List.of(B, over), resumableIds(START));
         assertEquals(5, store.latest(50).size());
     }
 
-    private List<UUID> resumableIds(String exchange, Instant endedAfter) {
-        return store.resumable(exchange, endedAfter).stream().map(t -> t.event().id()).toList();
+    @Test
+    void endLostEndsThoseOfEveryExchange() throws SQLException {
+        UUID other = new UUID(1, 1);
+        var publisher = store.claim();
+        publisher.publishTracked(List.of(tracked(building(A, 0)), tracked(building(B, 0)),
+                tracked(building(other, 0))));
+        onlyOn(B, "bybit");
+        // One that no scanner watches now.
+        onlyOn(other, "kraken");
+
+        assertEquals(3, publisher.endLost(Set.of(), START.plusSeconds(100)));
+
+        assertEquals("3", query("select count(*) from event where phase = 'over' and memory is null"));
+    }
+
+    @Test
+    void aMergedEventLeavesThePage() {
+        var publisher = store.claim();
+        publisher.publishTracked(List.of(tracked(building(A, 0)), tracked(building(B, 0))));
+
+        publisher.publishTracked(List.of(tracked(EventSamples.merged(A, "ABC", START, START.plusSeconds(10)))));
+
+        assertEquals(List.of(B), ids(store.latest(50)));
+        assertEquals(List.of(A), ids(store.changedAfter(2, 50)));
+    }
+
+    @Test
+    void readsMemoryOfTheVersionBefore() throws SQLException {
+        store.claim().publishTracked(List.of(tracked(building(A, 0))));
+        execute("update event set memory = memory - 'exchange' - 'ticker'");
+
+        assertEquals("0", query("select count(*) from event where memory ?? 'exchange' or memory ?? 'ticker'"));
+        assertEquals(memory("ABCUSDT"), store.resumable(START).getFirst().memory());
+    }
+
+    @Test
+    void linksComeBack() {
+        var publisher = store.claim();
+        var chinese = link("\u5e01\u5b89", START);
+        var plain = new CoinLink("ABC", "binance", "bybit", START.plusMillis(1_234), 1.234e-9, 0.1 + 0.2);
+
+        publisher.link(chinese);
+        publisher.link(plain);
+
+        assertEquals(List.of(plain, chinese), store.coinLinks());
+    }
+
+    @Test
+    void linkingAgainKeepsTheFirst() {
+        store.claim().link(link("ABC", START));
+
+        store.claim().link(new CoinLink("ABC", "binance", "bybit", START.plusSeconds(60), 3, 4));
+
+        assertEquals(List.of(link("ABC", START)), store.coinLinks());
+    }
+
+    @Test
+    void aStalePublisherCannotLink() {
+        var old = store.claim();
+        store.claim();
+
+        assertThrows(StalePublisherException.class, () -> old.link(link("ABC", START)));
+
+        assertEquals(List.of(), store.coinLinks());
+    }
+
+    @Test
+    void aLinkNamesItsExchangesInOrder() {
+        var publisher = store.claim();
+        var backwards = new CoinLink("ABC", "bybit", "binance", START, 1, 1);
+
+        assertThrows(StoreException.class, () -> publisher.link(backwards));
+    }
+
+    private static CoinLink link(String ticker, Instant joinedAt) {
+        return new CoinLink(ticker, "binance", "bybit", joinedAt, 1, 2);
+    }
+
+    /** As if the event had been seen on this exchange only. */
+    private void onlyOn(UUID id, String exchange) throws SQLException {
+        execute("update event set body = jsonb_set(body, '{venues}', '[{\"exchange\":\"" + exchange
+                + "\",\"pair\":\"ABCUSDT\",\"priceChangePct\":1,\"url\":\"x\"}]') where id = '" + id + "'");
+    }
+
+    private List<UUID> resumableIds(Instant endedAfter) {
+        return store.resumable(endedAfter).stream().map(t -> t.event().id()).toList();
     }
 
     private static TrackedEvent tracked(Event event) {
