@@ -45,6 +45,7 @@ final class StreamSlot implements StreamSocket.Owner {
     private final HttpClient client;
     private final Turns turns;
     private final Backoff backoff;
+    /** Null: never. */
     private final Duration rotateAfter;
 
     /** What the pair list says, never changed. The turn that follows acts on it. */
@@ -72,7 +73,7 @@ final class StreamSlot implements StreamSocket.Owner {
         boolean announced;
         /** The listener relies on receiving every trade. */
         boolean covered;
-        /** An id above {@code lastId} + 1 means that trades are missing. */
+        /** A trade was passed on since then. If ids are consecutive, a jump now means a loss. */
         boolean counting;
         /** The last trade passed on. */
         long lastId = Long.MIN_VALUE;
@@ -82,10 +83,20 @@ final class StreamSlot implements StreamSocket.Owner {
         long lastTradeMs = -1;
         /** With how many pairs, at most, it shares a subscription message. */
         int batch;
+        /** Null if ids are consecutive, because {@code lastId} is enough then. */
+        final RecentIds recent;
 
-        Pair(Instrument instrument, int batch) {
+        Pair(Instrument instrument, Protocol protocol) {
             this.instrument = instrument;
-            this.batch = batch;
+            this.batch = protocol.pairsPerRequest();
+            this.recent = protocol.consecutiveIds() ? null : new RecentIds();
+        }
+
+        boolean isRepetition(Trade trade) {
+            if (recent != null) {
+                return recent.contains(trade.id());
+            }
+            return trade.id() <= lastId && (counting || trade.timeMs() <= lastIdMs);
         }
     }
 
@@ -100,7 +111,8 @@ final class StreamSlot implements StreamSocket.Owner {
         this.client = client;
         this.turns = turns;
         this.backoff = new Backoff(settings.backoffMin(), settings.backoffMax());
-        this.rotateAfter = settings.rotateAfter().minus(rotationSpread(number, settings.rotateAfter()));
+        this.rotateAfter = settings.rotateAfter() == null ? null
+                : settings.rotateAfter().minus(rotationSpread(number, settings.rotateAfter()));
     }
 
     /** Up to 30 minutes, or 1/46 of a short interval, and different for each slot. */
@@ -155,7 +167,7 @@ final class StreamSlot implements StreamSocket.Owner {
         });
         gone.forEach(pairs::remove);
         listed.forEach((symbol, instrument) -> pairs.computeIfAbsent(symbol,
-                s -> new Pair(instrument, protocol.pairsPerRequest())));
+                s -> new Pair(instrument, protocol)));
         if (!dropped.isEmpty()) {
             tell(() -> listener.onDropped(number, dropped));
         }
@@ -212,12 +224,14 @@ final class StreamSlot implements StreamSocket.Owner {
     @Override
     public void opened(StreamSocket socket) {
         subscribe(socket);
-        socket.whenLasted(rotateAfter, () -> {
-            if (socket == active && next == null && reopening == null) {
-                LOG.log(System.Logger.Level.INFO, "Connection {0} is due for replacement", number);
-                open();
-            }
-        });
+        if (rotateAfter != null) {
+            socket.whenLasted(rotateAfter, () -> {
+                if (socket == active && next == null && reopening == null) {
+                    LOG.log(System.Logger.Level.INFO, "Connection {0} is due for replacement", number);
+                    open();
+                }
+            });
+        }
         checkSettled(socket);
     }
 
@@ -326,10 +340,12 @@ final class StreamSlot implements StreamSocket.Owner {
     /** Returns false if the trade was passed on before. */
     private boolean deliver(Trade trade, long receivedMs) {
         Pair pair = pairs.get(trade.symbol());
-        if (trade.id() <= pair.lastId && (pair.counting || trade.timeMs() <= pair.lastIdMs)) {
+        if (pair.isRepetition(trade)) {
             return false;
         }
-        if (pair.counting && trade.id() - 1 > pair.lastId) {
+        if (pair.recent != null) {
+            pair.recent.add(trade.id(), next != null);
+        } else if (pair.counting && trade.id() - 1 > pair.lastId) {
             // A time far ahead is not believable, and would leave the pair unknown until then.
             long tradeMs = Math.min(trade.timeMs(), receivedMs + SecondBars.MAX_AHEAD_MS);
             Gap gap = new Gap(protocol.exchange(), Set.of(trade.symbol()),
@@ -384,8 +400,8 @@ final class StreamSlot implements StreamSocket.Owner {
 
     /**
      * Makes the next socket the active one. A pair stays covered if nothing of it can be lost:
-     * either the trade ids show it, or the old socket has answered a ping from after the new one
-     * began to receive the pair.
+     * either the trade ids show it, by their order or because both sockets had the same trade, or
+     * the old socket has answered a ping from after the new one began to receive the pair.
      */
     private void takeOver() {
         StreamSocket old = active;
@@ -401,7 +417,13 @@ final class StreamSlot implements StreamSocket.Owner {
         // An unsubscribed pair, or one listed again since, has another subscription or none.
         replay.removeIf(one -> active.accepted(one.trade.symbol()) != one.subscription);
         Set<String> traded = new HashSet<>();
-        replay.forEach(one -> traded.add(one.trade.symbol()));
+        for (Held one : replay) {
+            // Without an order of the ids, only a trade that both had shows that none is between.
+            Pair pair = pairs.get(one.trade.symbol());
+            if (pair.recent == null || pair.recent.contains(one.trade.id())) {
+                traded.add(one.trade.symbol());
+            }
+        }
 
         List<Pair> lost = new ArrayList<>();
         List<String> found = new ArrayList<>();

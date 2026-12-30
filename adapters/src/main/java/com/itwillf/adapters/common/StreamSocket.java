@@ -24,7 +24,8 @@ import java.util.concurrent.CompletionStage;
  * One WebSocket and its subscriptions. Fails when it closes, stays silent, or leaves a request
  * without an answer, and is then of no more use. It does not rely on being told of the end: if a
  * connection breaks off during a pause in reading, the JDK loses that event. So it sends a ping
- * when nothing has come for a while, and fails if nothing follows. Every method except the callbacks of
+ * when nothing has come for a while, and fails if nothing follows. If the exchange wants pings from
+ * busy connections too, it sends those as well. Every method except the callbacks of
  * {@link WebSocket.Listener} is called in a turn, and the owner is called in one.
  */
 final class StreamSocket implements WebSocket.Listener {
@@ -114,6 +115,8 @@ final class StreamSocket implements WebSocket.Listener {
     private final Duration silence;
     private final Duration quiet;
     private final Duration answer;
+    /** Null: never. */
+    private final Duration keepAlive;
     private final Duration messageInterval;
 
     private final Map<String, Subscription> subscriptions = new HashMap<>();
@@ -171,6 +174,7 @@ final class StreamSocket implements WebSocket.Listener {
         this.silence = settings.silence();
         this.quiet = settings.quiet();
         this.answer = settings.answer();
+        this.keepAlive = settings.keepAlive();
         this.messageInterval = settings.messageInterval();
     }
 
@@ -325,7 +329,10 @@ final class StreamSocket implements WebSocket.Listener {
             if (request.id == probe) {
                 probeSentAt = clock();
             }
-            sent = webSocket.sendPing(ByteBuffer.allocate(Long.BYTES).putLong(request.id).flip());
+            String text = protocol.ping(request.id);
+            sent = text == null
+                    ? webSocket.sendPing(ByteBuffer.allocate(Long.BYTES).putLong(request.id).flip())
+                    : webSocket.sendText(text, true);
         } else {
             unanswered.put(request.id, new Sent(request, clock()));
             sent = webSocket.sendText(request.subscribe
@@ -389,6 +396,13 @@ final class StreamSocket implements WebSocket.Listener {
         turns.after(Duration.ofNanos(left).plusMillis(1), this::checkQuiet);
     }
 
+    private void keepAlive() {
+        if (!discarded) {
+            ping();
+            turns.after(keepAlive, this::keepAlive);
+        }
+    }
+
     @Override
     public void onOpen(WebSocket opened) {
         arrived();
@@ -397,6 +411,9 @@ final class StreamSocket implements WebSocket.Listener {
             openedNanos = System.nanoTime();
             quietSince = clock();
             turns.after(quiet, this::checkQuiet);
+            if (keepAlive != null) {
+                turns.after(keepAlive, this::keepAlive);
+            }
             owner.opened(this);
         });
         if (webSocket == null) {
@@ -464,6 +481,10 @@ final class StreamSocket implements WebSocket.Listener {
     }
 
     private void ponged(long token) {
+        if (token == StreamMessage.Pong.NO_TOKEN && !unansweredPings.isEmpty()) {
+            // Pings are answered in order, so this is about the oldest.
+            token = unansweredPings.firstKey();
+        }
         Ping ping = unansweredPings.get(token);
         if (ping != null) {
             completeUntilNanos = ping.nanos;
