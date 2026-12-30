@@ -17,6 +17,8 @@ import java.util.function.Predicate;
 /** Which coin a pair or an event is about, and where else that coin trades. */
 final class Coins {
 
+    /** Before any price, so that a window that ends then has none either. */
+    static final long UNKNOWN = 0;
     private static final long SECOND_MS = 1_000;
 
     private final CoinIdentity identity;
@@ -99,18 +101,19 @@ final class Coins {
                         && prices.dayVolume(pair) >= minDayVolumeUsd
                         && prices.price(pair) > 0
                         && isFit.test(pair)
-                        && isKnownAfter(pair, afterMs, nowMs, prices))
+                        && lastKnownMs(pair, afterMs, nowMs, prices) != UNKNOWN)
                 .min(Comparator.comparingDouble(prices::dayVolume).reversed()
                         .thenComparing(Coins::keyOf))
                 .orElse(null);
     }
 
-    private static boolean isKnownAfter(Instrument pair, long afterMs, long nowMs, Prices prices) {
-        for (long ms = nowMs; ms > afterMs; ms -= SECOND_MS) {
+    /** The last second after the first time and until the second that has a price; or UNKNOWN. */
+    static long lastKnownMs(Instrument pair, long afterMs, long untilMs, Prices prices) {
+        for (long ms = untilMs; ms > afterMs; ms -= SECOND_MS) {
             if (prices.priceAt(pair, ms) > 0) {
-                return true;
+                return ms;
             }
         }
-        return false;
+        return UNKNOWN;
     }
 }

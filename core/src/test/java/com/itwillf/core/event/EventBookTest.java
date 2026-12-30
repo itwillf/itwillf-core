@@ -1837,6 +1837,38 @@ class EventBookTest {
         assertEquals(Level.MOVE, lastEvent().level());
     }
 
+    /** Its last whole window counts, not what is left of it. */
+    @Test
+    void theOtherExchangeMayBeBehind() {
+        alsoOnBybit();
+        join("XYZ");
+        prices.set(XYZ, ms(10), 101);
+        prices.behind(XYZ, 10_000);
+        bybit.set(ON_BYBIT, ms(20), 110);
+        second(20, move(ON_BYBIT, 20, 0.1, 30));
+        assertEquals(Level.ALERT, lastEvent().level());
+    }
+
+    /** What happened there after the detection's window does not count. */
+    @Test
+    void theOtherExchangeMayBeAhead() {
+        assertEquals(Level.ALERT, whileBybitIsBehind(101, 100));
+        assertEquals(Level.MOVE, whileBybitIsBehind(100, 101));
+    }
+
+    /** Binance at 10, when Bybit's window ends, and at 20, which is now. */
+    private Level whileBybitIsBehind(double then, double now) {
+        book = newBook(1);
+        reports.clear();
+        alsoOnBybit();
+        join("XYZ");
+        prices.set(XYZ, ms(10), then);
+        bybit.set(ON_BYBIT, ms(10), 110);
+        bybit.behind(ON_BYBIT, 10_000);
+        second(20, now, move(ON_BYBIT, 10, 0.1, 30));
+        return lastEvent().level();
+    }
+
     @Test
     void anUnknownPriceBeforeShowsNoMove() {
         alsoOnBybit();

@@ -174,11 +174,14 @@ public final class EventBook {
         return other != null && !follows(other, detection, prices);
     }
 
-    /** False if its price at the start of the window is unknown. */
+    /**
+     * In the detection's window, or if this exchange is behind, in its last one of that length.
+     * False if its price at the start of the window is unknown.
+     */
     private boolean follows(Instrument other, Detection detection, Prices prices) {
-        double before = prices.priceAt(other,
-                detection.atMs() - detection.windowSeconds() * SECOND_MS);
-        double change = prices.price(other) / before - 1;
+        long endMs = Coins.lastKnownMs(other, detection.atMs() - HEARD_MS, detection.atMs(), prices);
+        double before = prices.priceAt(other, endMs - detection.windowSeconds() * SECOND_MS);
+        double change = prices.priceAt(other, endMs) / before - 1;
         return (detection.change() < 0 ? -change : change) >= minMove(detection);
     }
 
