@@ -35,6 +35,19 @@ class LinksTest {
     }
 
     @Test
+    void pairsOnBybit() {
+        var pair = new Instrument("bybit", "XYZUSDT", "XYZ", "USDT");
+        var chinese = new Instrument("bybit", "币安人生USDT", "币安人生", "USDT");
+        String coin = "%E5%B8%81%E5%AE%89%E4%BA%BA%E7%94%9F";
+
+        assertEquals("https://www.bybit.com/en/trade/spot/XYZ/USDT", Links.trade(pair));
+        assertEquals("https://www.tradingview.com/chart/?symbol=BYBIT:XYZUSDT", Links.chart(pair));
+        assertEquals("https://www.bybit.com/en/trade/spot/" + coin + "/USDT", Links.trade(chinese));
+        assertEquals("https://www.tradingview.com/chart/?symbol=BYBIT:" + coin + "USDT",
+                Links.chart(chinese));
+    }
+
+    @Test
     void aSymbolCannotChangeTheAddress() {
         var pair = new Instrument("binance", "A &#", "A/../?b", "C D&#");
 

@@ -43,6 +43,11 @@ public abstract class ExchangeAdapterContract {
     /** A new server. The test closes it. */
     protected abstract FakeExchange exchange();
 
+    /** What the exchange's candle says of a minute that had these trades. */
+    protected Bar asCandle(Bar traded) {
+        return traded;
+    }
+
     @BeforeEach
     void open() {
         exchange = exchange();
@@ -241,6 +246,10 @@ public abstract class ExchangeAdapterContract {
     @Test
     void candlesMatchTheTradesOfTheMinute() throws Exception {
         exchange.list(pair(A));
+        long leftMs = 60_000 - System.currentTimeMillis() % 60_000;
+        if (leftMs < 5_000) {
+            Thread.sleep(leftMs); // So that the trades fall into one minute.
+        }
         long fromMs = System.currentTimeMillis() / 60_000 * 60_000;
         exchange.trade(A, 2.0, 3.0, Side.BUY, 1);
         exchange.trade(A, 2.5, 4.0, Side.SELL, 2);
@@ -252,8 +261,7 @@ public abstract class ExchangeAdapterContract {
         assertEquals(pair(A), candles.pair());
         assertTrue(candles.minutes().keySet().stream()
                 .allMatch(start -> start % 60_000 == 0 && start >= fromMs && start < toMs), candles.toString());
-        // The trades may fall on both sides of a full minute.
-        assertEquals(new Bar(2.0, 2.5, 1.5, 1.5, 9.0, 10.0, 3),
+        assertEquals(asCandle(new Bar(2.0, 2.5, 1.5, 1.5, 9.0, 10.0, 3)),
                 candles.minutes().values().stream().reduce(Bar.NONE, Bar::then));
         assertEquals(OptionalLong.of(candles.minutes().firstKey()), adapter.firstTradedMs(pair(A)));
         assertEquals(Map.of(), adapter.candles(pair(A), fromMs - 60_000, fromMs).minutes());
