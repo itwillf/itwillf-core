@@ -32,7 +32,10 @@ public interface Prices {
     /** The pairs watched now. */
     Set<Instrument> pairsOf(String coin);
 
-    /** Whether every pair of the coin was listed within the past 24 hours. True if there is none. */
+    /**
+     * Whether every pair of the coin was listed within the past 24 hours. True for a coin without
+     * pairs, but false before any pair of an exchange is known: it may have old ones.
+     */
     boolean isNew(String coin);
 
     /** The largest dollar pair of each liquid coin, by coin; stocks and trackers included. */

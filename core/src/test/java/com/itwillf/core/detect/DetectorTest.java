@@ -433,7 +433,9 @@ class DetectorTest {
 
     @Test
     void newListing() {
+        assertFalse(floor.detector.prices().isNew(NEW.base()));
         floor.open();
+        assertTrue(floor.detector.prices().isNew(NEW.base()));
         long listedAtMs = trading.nowMs() + 90_000;
         trading.add(NEW, 1, 10 * VOLUME);
         floor.detector.ready(Map.of(NEW, OptionalLong.of(listedAtMs)));

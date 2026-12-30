@@ -93,6 +93,7 @@ class EventBookTest {
         }
         prices.liquid.put("XYZ", XYZ);
         prices.crypto.add("OTHER");
+        bybit.watch("ELSE", new Instrument("bybit", "ELSEUSDT", "ELSE", "USDT"), 100);
     }
 
     // Detections
@@ -1585,6 +1586,25 @@ class EventBookTest {
         assertEquals("bybit:XYZUSDT", last().memory().leadSymbol());
     }
 
+    @Test
+    void everyExchangeKeepsAVenue() {
+        alsoOnBybit();
+        join("XYZ");
+        List<Detection> detections = new ArrayList<>();
+        for (String quote : List.of("BNB", "EUR", "FDUSD", "ETH", "BRL", "TRY")) {
+            Instrument pair = pair("XYZ", quote);
+            prices.watch("XYZ", pair, 100);
+            detections.add(move(pair, 10, 0.07, 7));
+        }
+        detections.add(move(ON_BYBIT, 10, 0.07, 6));
+
+        second(10, detections.toArray(Detection[]::new));
+
+        assertEquals(List.of("XYZBNB", "XYZEUR", "XYZFDUSD", "XYZETH", "XYZUSDT"),
+                lastEvent().venues().stream().map(Venue::pair).toList());
+        assertEquals("bybit", lastEvent().venues().getLast().exchange());
+    }
+
     // Two exchanges, rule 2
 
     @Test
@@ -1654,6 +1674,68 @@ class EventBookTest {
         }
         second(75, move(ON_BYBIT, 75, 0.05, 6), move(XYZ, 75, 0.1, 8));
         assertEquals(9.5, lastEvent().strength(), 1e-9);
+    }
+
+    @Test
+    void theWeakerOneMayComeLast() {
+        for (int second : new int[] {70, 71}) {
+            book = newBook(1, withPageBar(9));
+            reports.clear();
+            alsoOnBybit();
+            join("XYZ");
+            second(10, 110, detection(XYZ, 10, 30, 0.1, true, false, 8));
+            assertTrue(reports.isEmpty());
+
+            second(second, times(12, move(ON_BYBIT, second, 0.05, 6)));
+
+            assertEquals(second == 70 ? 1 : 0, events().size());
+            if (second == 70) {
+                assertEquals(9.5, lastEvent().strength(), 1e-9);
+                assertEquals(30, lastEvent().windowSeconds());
+                assertEquals(8.0, lastEvent().volumeMultiple());
+                assertEquals("XYZUSDT", last().memory().leadSymbol());
+                assertEquals(at(-20), lastEvent().startedAt());
+                assertEquals(at(70), lastEvent().detectedAt());
+                assertEquals(List.of(8.0, 12.0), lastEvent().venues().stream()
+                        .map(Venue::volumeMultiple).toList());
+            }
+        }
+    }
+
+    @Test
+    void theWeakerOneLastMakesAnOpenEventStrongerAndAnAlert() {
+        alsoOnBybit();
+        join("XYZ");
+        second(10, 110, detection(XYZ, 10, 30, 0.1, true, false, 11));
+        assertEquals(Level.MOVE, lastEvent().level());
+
+        second(12, times(12, move(ON_BYBIT, 12, 0.05, 4)));
+
+        assertEquals(12, lastEvent().strength(), 1e-9);
+        assertEquals(Level.ALERT, lastEvent().level());
+        assertEquals(at(12), lastEvent().alertedAt());
+        assertEquals(30, lastEvent().windowSeconds());
+        assertEquals(8.0, lastEvent().volumeMultiple());
+    }
+
+    /** A connection that runs behind delivers the older of the two last. */
+    @Test
+    void theOlderOneMayComeLast() {
+        for (int late : new int[] {20, 19}) {
+            book = newBook(1, withPageBar(9));
+            reports.clear();
+            alsoOnBybit();
+            join("XYZ");
+            second(80, move(ON_BYBIT, 80, 0.05, 6));
+            second(81, move(XYZ, late, 0.1, 8));
+            assertEquals(late == 20 ? 1 : 0, events().size());
+        }
+    }
+
+    private static Detection times(double multiple, Detection d) {
+        return new Detection(d.pair(), d.coin(), d.windowSeconds(), d.startMs(), d.atMs(),
+                d.startPrice(), d.change(), d.price(), d.volume(), d.priceScore(), d.volumeScore(),
+                d.strength(), multiple, d.buyShare(), d.dollarPair(), d.listedAtMs());
     }
 
     @Test
@@ -1894,13 +1976,116 @@ class EventBookTest {
 
     @Test
     void theOlderOneTakesOverNumbersOnlyWithAHigherStrength() {
-        twoEvents(9, 0.12, 8);
-        prices.trades(XYZ, ms(20), 0);
-        join("XYZ");
-        second(21);
+        for (double younger : new double[] {8, 10}) {
+            identity = newIdentity();
+            all = allPrices();
+            book = newBook(1);
+            reports.clear();
+            alsoOnBybit();
+            second(10, 110, move(XYZ, 10, 0.1, 9));
+            bybit.set(ON_BYBIT, ms(40), 112);
+            second(40, times(12, detection(ON_BYBIT, 40, 30, 0.12, true, false, younger)));
+            join("XYZ");
+            second(41);
 
-        assertEquals(9, event(1).strength());
-        assertEquals(10, event(1).windowSeconds());
+            boolean stronger = younger > 9;
+            assertEquals(EndReason.MERGED, event(2).endReason());
+            assertEquals(stronger ? 10 : 9, event(1).strength());
+            assertEquals(stronger ? 30 : 10, event(1).windowSeconds());
+            assertEquals(stronger ? 12.0 : 8.0, event(1).volumeMultiple());
+        }
+    }
+
+    /**
+     * Both pairs rise from 100 at 0 to 110 at 10. The event on Binance starts at 0, and the one on
+     * Bybit when the price was 105 already. Then they are joined.
+     */
+    private void joinedAt(int second, Instrument lead) {
+        identity = newIdentity();
+        all = allPrices();
+        book = newBook(1);
+        reports.clear();
+        alsoOnBybit();
+        for (int s = 1; s <= 10; s++) {
+            prices.set(lead, ms(s), 100 + s);
+            bybit.set(ON_BYBIT, ms(s), 100 + s);
+        }
+        second(10, move(lead, 10, 0.1, 8));
+        for (int s = 11; s < second - 1; s++) {
+            second(s, move(lead, s, 0.02, 1));
+        }
+        second(second - 1, from(105, move(ON_BYBIT, second - 1, 0.04, 7)));
+        assertEquals(2, events().size());
+        join("XYZ");
+        second(second);
+        assertEquals(EndReason.MERGED, event(2).endReason());
+        assertEquals(10, event(1).venues().get(1).priceChangePct(), 1e-9);
+    }
+
+    private void assertLedByBybitWithoutAJump(int second) {
+        Event event = event(1);
+        assertEquals("bybit:XYZUSDT", last().memory().leadSymbol());
+        assertEquals(10, event.priceChangePct(), 1e-9);
+        assertEquals(10, event.peakPriceChangePct(), 1e-9);
+        assertEquals(100, event.startPrice(), 1e-9);
+        assertEquals(110, event.price(), 1e-9);
+        assertEquals(at(0), event.startedAt());
+        assertEquals(second < 70 ? Phase.BUILDING : Phase.PEAKING, event.phase());
+    }
+
+    @Test
+    void theLeadPassesWithoutAJumpAfterAMerge() {
+        // Joined and silent within 6 minutes of the start, only joined within them, and neither.
+        for (int[] times : new int[][] {{20, 20}, {20, 400}, {400, 400}}) {
+            joinedAt(times[0], XYZ);
+            for (int s = times[0] + 1; s <= times[1]; s++) {
+                second(s, move(XYZ, s, 0.02, 1));
+            }
+            prices.unknown(XYZ, ms(times[1]), ms(times[1] + 10));
+            pass(times[1], times[1] + 6);
+            assertLedByBybitWithoutAJump(times[1] + 6);
+        }
+    }
+
+    @Test
+    void aDetectionOnTheLiquidPairAfterAMergeLeadsWithoutAJump() {
+        prices.liquid.remove("XYZ");
+        prices.unwatch(XYZ);
+        for (int second : new int[] {20, 400}) {
+            joinedAt(second, XYZ_BTC);
+            assertEquals("XYZBTC", reports.stream().filter(r -> r.event().endReason() == null)
+                    .toList().getLast().memory().leadSymbol());
+            second(second + 2, times(9, move(ON_BYBIT, second + 2, 0.02, 9)));
+            assertLedByBybitWithoutAJump(second + 2);
+        }
+    }
+
+    @Test
+    void aMergedPairWithoutAPriceNowCountsFromTheSameStart() {
+        for (boolean isKnownAtStart : new boolean[] {true, false}) {
+            identity = newIdentity();
+            all = allPrices();
+            book = newBook(1);
+            reports.clear();
+            alsoOnBybit();
+            bybit.set(ON_BYBIT, ms(5), 105);
+            bybit.set(ON_BYBIT, ms(10), 110);
+            second(10, 110, move(XYZ, 10, 0.1, 8));
+            second(15, from(105, move(ON_BYBIT, 15, 0.04, 7)));
+            bybit.unknown(ON_BYBIT, ms(15), ms(30));
+            if (!isKnownAtStart) {
+                bybit.unknown(ON_BYBIT, ms(-1), ms(0));
+            }
+            join("XYZ");
+            second(16);
+
+            // Without any price there is only its own start.
+            assertEquals(isKnownAtStart ? 100.0 : 105.0,
+                    reports.stream().filter(r -> r.event().endReason() == null).toList().getLast()
+                            .memory().startPrices().get("bybit:XYZUSDT"));
+            assertEquals(isKnownAtStart ? 10 : 100 * 5 / 105.0,
+                    event(1).venues().get(1).priceChangePct(), 1e-9);
+        }
     }
 
     @Test

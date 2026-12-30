@@ -7,10 +7,12 @@ import com.itwillf.core.market.Instrument;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /** One event while it develops, and for a while after it is over, since it may go on. */
@@ -70,7 +72,7 @@ final class CoinEvent {
     private boolean changed;
 
     /** @param startPrices of the coin's pairs, with that of the detected one */
-    CoinEvent(UUID id, Detection first, long startMs, Map<String, Double> startPrices,
+    CoinEvent(UUID id, Detection first, long detectedMs, long startMs, Map<String, Double> startPrices,
               boolean afterOpposite, long nowMs, Coins coins, Prices prices) {
         this.coins = coins;
         this.afterOpposite = afterOpposite;
@@ -80,9 +82,9 @@ final class CoinEvent {
         listing = coins.listingOf(first);
         key = coins.key(listing);
         name = coins.name(listing);
-        detectedMs = first.atMs();
+        this.detectedMs = detectedMs;
         listedAt = first.listedAtMs() < 0 ? null : Instant.ofEpochMilli(first.listedAtMs());
-        lastDetectionMs = first.atMs();
+        lastDetectionMs = detectedMs;
         knownMs = nowMs;
         market = MarketSince.start(startMs, coins.exchanges(), prices);
         lead = new LeadPrice(first.pair(), startMs, startPrices.get(Coins.keyOf(first.pair())),
@@ -298,8 +300,7 @@ final class CoinEvent {
         if (isAgainst(younger.direction())) {
             return;
         }
-        younger.startPrices.forEach(startPrices::putIfAbsent);
-        younger.venues.forEach(venues::putIfAbsent);
+        takeOverPairs(younger, prices);
         boolean turns = turnTo(younger.direction());
         boolean stronger = younger.strength > strength;
         if (stronger) {
@@ -318,6 +319,36 @@ final class CoinEvent {
         if (!interrupted) {
             lead.judge(nowMs);
         }
+    }
+
+    /**
+     * The younger one's start prices are from a later start. Counted from there, the change would
+     * drop once such a pair leads.
+     */
+    private void takeOverPairs(CoinEvent younger, Prices prices) {
+        Map<String, Instrument> watched = new HashMap<>();
+        prices.pairsOf(key).forEach(pair -> watched.put(Coins.keyOf(pair), pair));
+        younger.startPrices.forEach((pairKey, later) -> startPrices.computeIfAbsent(pairKey,
+                absent -> startPriceOf(watched.get(pairKey), later, prices)));
+        younger.venues.forEach((pairKey, venue) -> venues.computeIfAbsent(pairKey, absent -> {
+            // Stays like this as long as the price is unknown.
+            double ratio = younger.startPrices.get(pairKey) / startPrices.get(pairKey);
+            return new Venue(venue.exchange(), venue.pair(),
+                    100 * ((1 + venue.priceChangePct() / 100) * ratio - 1), venue.volumeMultiple(),
+                    venue.url());
+        }));
+    }
+
+    /** At this event's start. If that is unknown, an estimate; without any price, the later one. */
+    private double startPriceOf(Instrument pair, double later, Prices prices) {
+        if (pair == null) {
+            return later;
+        }
+        double known = prices.priceAt(pair, startMs);
+        if (known > 0) {
+            return known;
+        }
+        return prices.price(pair) > 0 ? startPriceOf(pair, prices) : later;
     }
 
     private void leadBy(Instrument pair, long nowMs, Prices prices) {
@@ -506,7 +537,20 @@ final class CoinEvent {
         if (first != null) {
             ordered.addFirst(first);
         }
-        return ordered.subList(0, Math.min(MAX_VENUES, ordered.size()));
+        return withEveryExchange(ordered);
+    }
+
+    /** The first ones, but at least one of each exchange. */
+    private static List<Venue> withEveryExchange(List<Venue> ordered) {
+        Map<String, Venue> firsts = new LinkedHashMap<>();
+        ordered.forEach(venue -> firsts.putIfAbsent(venue.exchange(), venue));
+        Set<Venue> kept = new HashSet<>(firsts.values());
+        for (Venue venue : ordered) {
+            if (kept.size() < MAX_VENUES) {
+                kept.add(venue);
+            }
+        }
+        return ordered.stream().filter(kept::contains).toList();
     }
 
     private EventMemory memory() {

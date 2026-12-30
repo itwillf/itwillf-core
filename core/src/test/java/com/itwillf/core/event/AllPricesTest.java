@@ -114,4 +114,15 @@ class AllPricesTest {
         binance.listed.add("1000CAT");
         assertTrue(prices.isNew("CAT"));
     }
+
+    @Test
+    void aCoinIsNotNewWhileAnExchangeHasNoPairsYet() {
+        bybit.listed.add("CAT");
+        join();
+        binance.unwatch(THOUSAND);
+        assertTrue(prices.isNew("CAT"));
+
+        binance.unwatch(SOURCE);
+        assertFalse(prices.isNew("CAT"));
+    }
 }

@@ -112,7 +112,7 @@ final class FakePrices implements Prices {
 
     @Override
     public boolean isNew(String coin) {
-        return listed.contains(coin) || pairsOf(coin).isEmpty();
+        return listed.contains(coin) || !coins.isEmpty() && pairsOf(coin).isEmpty();
     }
 
     @Override

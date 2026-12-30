@@ -102,7 +102,7 @@ final class DollarPrices implements Prices {
 
     @Override
     public boolean isNew(String coin) {
-        return pairsOf(coin).stream().map(this::watched).filter(Objects::nonNull)
+        return !byCoin.isEmpty() && pairsOf(coin).stream().map(this::watched).filter(Objects::nonNull)
                 .allMatch(pair -> pair.isYoung((pair.seconds.last() + 1) * SECOND_MS));
     }
 
