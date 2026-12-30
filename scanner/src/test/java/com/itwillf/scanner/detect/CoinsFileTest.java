@@ -118,6 +118,13 @@ class CoinsFileTest {
         assertEquals("BEAM", binance.ticker("BEAM"));
     }
 
+    /** Their prices cannot tell: docs/tuning/2027-01-step-4.md. */
+    @Test
+    void theRealFileJoinsWhatPricesDoNot() {
+        assertEquals(Set.of("INIT", "USDT/AED", "USDT/BRL"), coins.joined());
+        assertEquals(Set.of(), coins.separate());
+    }
+
     @Test
     void noNameIsInTwoLists() {
         coins.byExchange().forEach((exchange, table) -> {

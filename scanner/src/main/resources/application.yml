@@ -69,8 +69,8 @@ itwillf:
     volume-floor: 0.6
     volume-factor: 0.65
     confirm-seconds: 2
-    page-bar: 9
-    alert-bar: 22
+    page-bar: 9.25
+    alert-bar: 23
     second-exchange-bonus: 0.25 # of the weaker strength
     busy-periods:
       alerts: 3
