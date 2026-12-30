@@ -164,6 +164,7 @@ public final class EventBook {
      * Whether the price moves on this exchange only, though the coin is liquid on another one, where
      * a move would be found. It moves there too if there is a detection, or if the price alone went
      * far enough in the same window: a thin pair may follow with too little trade for a detection.
+     * Nobody can tell for a while after an outage there; then the move is not alone.
      */
     private boolean isAlone(Detection detection, String coin, Prices prices) {
         if (!detection.price() || confirming(detection).isPresent()) {
@@ -171,18 +172,18 @@ public final class EventBook {
         }
         Instrument other = coins.liquidElsewhere(coin, detection.pair().exchange(), prices::canDetect,
                 nowMs - HEARD_MS, nowMs, prices);
-        return other != null && !follows(other, detection, prices);
+        return other != null && standsStill(other, detection, prices);
     }
 
     /**
      * In the detection's window, or if this exchange is behind, in its last one of that length.
-     * False if its price at the start of the window is unknown.
+     * False if its price at either end of the window is unknown.
      */
-    private boolean follows(Instrument other, Detection detection, Prices prices) {
-        long endMs = Coins.lastKnownMs(other, detection.atMs() - HEARD_MS, detection.atMs(), prices);
+    private boolean standsStill(Instrument other, Detection detection, Prices prices) {
+        long endMs = Math.min(detection.atMs(), Coins.lastKnownMs(other, nowMs - HEARD_MS, nowMs, prices));
         double before = prices.priceAt(other, endMs - detection.windowSeconds() * SECOND_MS);
         double change = prices.priceAt(other, endMs) / before - 1;
-        return (detection.change() < 0 ? -change : change) >= minMove(detection);
+        return (detection.change() < 0 ? -change : change) < minMove(detection); // Never if it is NaN.
     }
 
     private void handle(Detection detection, Prices prices) {

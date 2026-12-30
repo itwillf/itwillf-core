@@ -17,8 +17,8 @@ import java.util.function.Predicate;
 /** Which coin a pair or an event is about, and where else that coin trades. */
 final class Coins {
 
-    /** Before any price, so that a window that ends then has none either. */
-    static final long UNKNOWN = 0;
+    /** Before any price. */
+    private static final long UNKNOWN = 0;
     private static final long SECOND_MS = 1_000;
 
     private final CoinIdentity identity;

@@ -1869,14 +1869,45 @@ class EventBookTest {
         return lastEvent().level();
     }
 
+    /** Nobody can tell whether the price moved there. */
     @Test
-    void anUnknownPriceBeforeShowsNoMove() {
+    void aMoveIsNotAloneIfThePriceBeforeIsUnknownOnTheOtherExchange() {
         alsoOnBybit();
         join("XYZ");
         prices.unknown(XYZ, ms(9), ms(10));
         bybit.set(ON_BYBIT, ms(20), 110);
-        second(20, 105, move(ON_BYBIT, 20, 0.1, 30));
-        assertEquals(Level.MOVE, lastEvent().level());
+        second(20, move(ON_BYBIT, 20, 0.1, 30));
+        assertEquals(Level.ALERT, lastEvent().level());
+    }
+
+    @Test
+    void aMoveIsNotAloneIfThePriceAtItsEndIsUnknownOnTheOtherExchange() {
+        alsoOnBybit();
+        join("XYZ");
+        prices.unknown(XYZ, ms(0), ms(10));
+        bybit.set(ON_BYBIT, ms(10), 110);
+        bybit.behind(ON_BYBIT, 10_000);
+        second(20, move(ON_BYBIT, 10, 0.1, 30));
+        assertEquals(Level.ALERT, lastEvent().level());
+    }
+
+    @Test
+    void afterAnOutageAMoveIsAloneOnlyOnceTheWholeWindowIsKnown() {
+        assertEquals(Level.ALERT, onBinanceAfterAnOutageOfBybit(30));
+        assertEquals(Level.ALERT, onBinanceAfterAnOutageOfBybit(60));
+        assertEquals(Level.MOVE, onBinanceAfterAnOutageOfBybit(61));
+    }
+
+    /** What a move within 60 s becomes, so long after Bybit is back, where the price stands still. */
+    private Level onBinanceAfterAnOutageOfBybit(int seconds) {
+        book = newBook(1);
+        reports.clear();
+        alsoOnBybit();
+        join("XYZ");
+        bybit.unknown(ON_BYBIT, ms(0), ms(100));
+        int now = 100 + seconds;
+        second(now, 110, detection(XYZ, now, 60, 0.1, true, false, 30));
+        return lastEvent().level();
     }
 
     /** What an event becomes that only Bybit detects, while Binance's price goes from 100 to this. */
