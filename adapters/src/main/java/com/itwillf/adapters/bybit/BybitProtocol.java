@@ -14,6 +14,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -130,7 +131,9 @@ final class BybitProtocol implements Protocol {
             if (fields.isNoTrade()) {
                 return new StreamMessage.Other(); // Broken, but nothing is lost with it.
             }
-            throw new UnreadableMessageException("Unreadable Bybit message", fields.tradedSymbol(), e);
+            // The message of a NumberFormatException quotes the input, control characters included.
+            throw new UnreadableMessageException("Unreadable Bybit message", fields.tradedSymbol(),
+                    e instanceof NumberFormatException ? null : e);
         }
     }
 
@@ -212,9 +215,15 @@ final class BybitProtocol implements Protocol {
         if (fields.success != null && (fields.op == null || fields.op.equals("subscribe")
                 || fields.op.equals("unsubscribe"))) {
             return new StreamMessage.Reply(silent ? StreamMessage.Reply.NO_ID : Long.parseLong(fields.requestId),
-                    fields.success);
+                    fields.success, !fields.success && saysAlready(fields.message));
         }
         return new StreamMessage.Other();
+    }
+
+    /** "already subscribed", in whatever words. */
+    private static boolean saysAlready(String message) {
+        String text = message == null ? "" : message.toLowerCase(Locale.ROOT);
+        return text.contains("already") && text.contains("subscri");
     }
 
     private static StreamMessage trades(List<RawTrade> data, String symbol) throws IOException {

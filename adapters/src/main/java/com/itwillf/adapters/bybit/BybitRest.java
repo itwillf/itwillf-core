@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.SortedMap;
@@ -33,26 +34,33 @@ final class BybitRest implements MarketRest {
     private static final System.Logger LOG = System.getLogger(BybitRest.class.getName());
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
-    private static final int TOO_MANY_REQUESTS = 10006;
+    /** For an endpoint and, no longer documented, for an address. */
+    private static final Set<Integer> TOO_MANY_REQUESTS = Set.of(10006, 10018);
     private static final Duration LEAST_RETRY_AFTER = Duration.ofSeconds(1);
     /** How long Bybit wants us to stay away after a 403. */
     private static final Duration LONGEST_RETRY_AFTER = Duration.ofMinutes(10);
     private static final long MINUTE_MS = Duration.ofMinutes(1).toMillis();
     private static final long HOUR_MS = Duration.ofHours(1).toMillis();
     private static final long DAY_MS = Duration.ofDays(1).toMillis();
+    /** What traded longer ago is not new to anyone. */
+    private static final long OLD_MS = 2 * DAY_MS;
 
     private final RestClient client;
     private final LongSupplier clockMs;
+    private final Set<String> knownStocks;
     /** What was logged last. */
     private volatile Set<String> stocks = Set.of();
 
-    BybitRest(URI rest, int requestsPerMinute) {
-        this(rest, requestsPerMinute, System::nanoTime, System::currentTimeMillis);
+    BybitRest(URI rest, int requestsPerMinute, Set<String> knownStocks) {
+        this(rest, requestsPerMinute, knownStocks, System::nanoTime, System::currentTimeMillis);
     }
 
-    BybitRest(URI rest, int requestsPerMinute, LongSupplier nanoTime, LongSupplier clockMs) {
+    BybitRest(URI rest, int requestsPerMinute, Set<String> knownStocks, LongSupplier nanoTime,
+            LongSupplier clockMs) {
+        this.knownStocks = knownStocks;
         this.clockMs = clockMs;
-        client = new RestClient("Bybit", rest, new RequestBudget(requestsPerMinute, nanoTime),
+        client = new RestClient("Bybit", rest, 
+                new RequestBudget(requestsPerMinute, requestsPerMinute / 4, nanoTime),
                 (status, headers) -> status == 403 || status == 429 ? LONGEST_RETRY_AFTER : null,
                 CONNECT_TIMEOUT, REQUEST_TIMEOUT);
     }
@@ -65,7 +73,7 @@ final class BybitRest implements MarketRest {
         if (!marked.isEmpty() && !marked.equals(stocks)) {
             stocks = marked;
             LOG.log(System.Logger.Level.INFO,
-                    "Bybit marks these as stocks, which should be in coins.yml: {0}", String.join(" ", marked));
+                    "Bybit marks these as stocks, but coins.yml does not have them: {0}", String.join(" ", marked));
         }
         return pairs;
     }
@@ -77,30 +85,44 @@ final class BybitRest implements MarketRest {
 
     /**
      * From the first month to its first day, hour and minute. That takes four requests, but is right
-     * whichever end of a range Bybit cuts off when there is more than fits an answer.
+     * whichever end of a range Bybit cuts off when there is more than fits an answer. If a finer
+     * step shows no trade, the start of the coarser candle is good enough for an old pair.
      */
     @Override
     public OptionalLong firstTradedMs(Instrument pair) throws IOException, InterruptedException {
-        SortedMap<Long, Bar> months = candles(pair, "M", 0, Long.MAX_VALUE);
-        if (months.values().stream().allMatch(Bar.NONE::equals)) {
-            return OptionalLong.empty();
+        OptionalLong first = firstTraded(candles(pair, "M", 0, Long.MAX_VALUE));
+        if (first.isEmpty()) {
+            return first;
         }
-        long month = firstTraded(months);
+        long month = first.getAsLong();
         long nextMonth = Instant.ofEpochMilli(month).atOffset(ZoneOffset.UTC).plusMonths(1).toInstant()
                 .toEpochMilli();
-        long day = firstTraded(candles(pair, "D", month, nextMonth));
-        long hour = firstTraded(candles(pair, "60", day, day + DAY_MS));
-        return OptionalLong.of(firstTraded(candles(pair, "1", hour, hour + HOUR_MS)));
+        OptionalLong day = firstTraded(candles(pair, "D", month, nextMonth));
+        if (day.isEmpty()) {
+            return coarse(month, nextMonth);
+        }
+        long dayEnd = day.getAsLong() + DAY_MS;
+        OptionalLong hour = firstTraded(candles(pair, "60", day.getAsLong(), dayEnd));
+        if (hour.isEmpty()) {
+            return coarse(day.getAsLong(), dayEnd);
+        }
+        long hourEnd = hour.getAsLong() + HOUR_MS;
+        OptionalLong minute = firstTraded(candles(pair, "1", hour.getAsLong(), hourEnd));
+        return minute.isPresent() ? minute : coarse(hour.getAsLong(), hourEnd);
+    }
+
+    /** The start of a candle with trades that no finer one shows. */
+    private OptionalLong coarse(long startMs, long endMs) throws IOException {
+        if (endMs > clockMs.getAsLong() - OLD_MS) {
+            throw new IOException("Bybit candles contradict each other"); // Exact, or not at all.
+        }
+        return OptionalLong.of(startMs);
     }
 
     /** The start of the first candle with a trade. */
-    private static long firstTraded(SortedMap<Long, Bar> candles) throws IOException {
-        for (var candle : candles.entrySet()) {
-            if (!candle.getValue().equals(Bar.NONE)) {
-                return candle.getKey();
-            }
-        }
-        throw new IOException("Bybit candles contradict each other");
+    private static OptionalLong firstTraded(SortedMap<Long, Bar> candles) {
+        return candles.entrySet().stream().filter(candle -> !candle.getValue().equals(Bar.NONE))
+                .mapToLong(Map.Entry::getKey).findFirst();
     }
 
     /** Those that start from {@code fromMs} up to {@code toMs}, which is excluded, or without an end. */
@@ -144,13 +166,13 @@ final class BybitRest implements MarketRest {
                 } else if (name.equals("retMsg") && value == JsonToken.VALUE_STRING) {
                     message = parser.getString();
                 } else if (name.equals("result") && value == JsonToken.START_OBJECT) {
-                    listed = readList(parser, entry);
+                    listed = readList(parser, what, entry);
                 } else {
                     parser.skipChildren();
                 }
             }
         }
-        if (code != null && code == TOO_MANY_REQUESTS) {
+        if (code != null && TOO_MANY_REQUESTS.contains(code)) {
             throw new RateLimitedException("Bybit", code, retryAfter(headers));
         }
         if (code == null || code != 0) {
@@ -162,10 +184,14 @@ final class BybitRest implements MarketRest {
     }
 
     /** Returns whether there was a list. */
-    private static boolean readList(JsonParser parser, Entry entry) throws IOException {
+    private static boolean readList(JsonParser parser, String what, Entry entry) throws IOException {
         boolean listed = false;
         for (String name = parser.nextName(); name != null; name = parser.nextName()) {
-            if (parser.nextToken() == JsonToken.START_ARRAY && name.equals("list")) {
+            JsonToken value = parser.nextToken();
+            if (name.equals("nextPageCursor") && value == JsonToken.VALUE_STRING
+                    && !parser.getString().isEmpty()) {
+                LOG.log(System.Logger.Level.WARNING, "Bybit {0}: there are more pages, which are not read", what);
+            } else if (value == JsonToken.START_ARRAY && name.equals("list")) {
                 listed = true;
                 while (parser.nextToken() != JsonToken.END_ARRAY) {
                     entry.read(parser);
@@ -188,7 +214,7 @@ final class BybitRest implements MarketRest {
         return Duration.ofMillis(Math.max(waitMs, LEAST_RETRY_AFTER.toMillis()));
     }
 
-    private static void readPair(JsonParser parser, List<Instrument> pairs, Set<String> stocks) {
+    private void readPair(JsonParser parser, List<Instrument> pairs, Set<String> unknownStocks) {
         if (parser.currentToken() != JsonToken.START_OBJECT) {
             parser.skipChildren();
             return;
@@ -223,8 +249,8 @@ final class BybitRest implements MarketRest {
             skipped(symbol, e.getMessage());
             return;
         }
-        if (type != null && type.endsWith("stocks")) { // xstocks or mstocks
-            stocks.add(printable(base));
+        if (type != null && type.endsWith("stocks") && !knownStocks.contains(base)) { // xstocks or mstocks
+            unknownStocks.add(printable(base));
         }
     }
 
@@ -264,7 +290,7 @@ final class BybitRest implements MarketRest {
                     require(Double.isFinite(values[position - 1]) && values[position - 1] >= 0);
                 }
             } catch (NumberFormatException e) {
-                throw new IOException("Bybit candle makes no sense", e);
+                throw new IOException("Bybit candle makes no sense"); // The cause would quote the input.
             }
         }
         require(position > 6 && startMs >= 0 && startMs % MINUTE_MS == 0);

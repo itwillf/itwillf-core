@@ -3,6 +3,7 @@ package com.itwillf.adapters.bybit;
 import com.itwillf.adapters.common.StreamSettings;
 import java.net.URI;
 import java.time.Duration;
+import java.util.Set;
 
 /**
  * Where Bybit is and how the adapter times itself. It never replaces a connection that works,
@@ -20,17 +21,29 @@ import java.time.Duration;
  * @param backoffMin        average delay before the first new attempt; it doubles with each failure
  * @param backoffMax        longest average delay, and how long a connection must last to start over
  * @param messageInterval   least time between two messages sent on a connection
- * @param requestsPerMinute most requests the REST API is sent in a minute
+ * @param requestsPerMinute most requests the REST API is sent in a minute, a quarter of them in 5 s
+ * @param knownStocks       base tickers that need no word in the log if Bybit marks them as stocks
  */
 public record BybitSettings(URI rest, URI stream, int pairsPerConnection, Duration refresh, Duration overlap,
         Duration silence, Duration quiet, Duration answer, Duration keepAlive, Duration backoffMin,
-        Duration backoffMax, Duration messageInterval, int requestsPerMinute) {
+        Duration backoffMax, Duration messageInterval, int requestsPerMinute,
+        Set<String> knownStocks) {
+
+    public BybitSettings {
+        knownStocks = Set.copyOf(knownStocks);
+    }
 
     public static BybitSettings defaults(URI rest, URI stream) {
         return new BybitSettings(rest, stream, 400, Duration.ofSeconds(60), Duration.ofSeconds(5),
                 Duration.ofSeconds(45), Duration.ofSeconds(5), Duration.ofSeconds(10), Duration.ofSeconds(20),
                 Duration.ofSeconds(1), Duration.ofSeconds(60), Duration.ofMillis(100),
-                1_200); // A sixth of Bybit's limit of 600 in 5 s.
+                1_200, // At most 300 in 5 s, which is half of Bybit's limit.
+                Set.of());
+    }
+
+    public BybitSettings withKnownStocks(Set<String> tickers) {
+        return new BybitSettings(rest, stream, pairsPerConnection, refresh, overlap, silence, quiet, answer,
+                keepAlive, backoffMin, backoffMax, messageInterval, requestsPerMinute, tickers);
     }
 
     StreamSettings streaming() {

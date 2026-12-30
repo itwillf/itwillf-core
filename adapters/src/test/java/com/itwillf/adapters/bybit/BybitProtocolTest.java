@@ -81,6 +81,22 @@ class BybitProtocolTest {
                 parse("{\"success\":false,\"ret_msg\":\"bad\",\"req_id\":\"7\"}"));
     }
 
+    @Test
+    void readsThatSomethingIsSubscribedAlready() throws IOException {
+        for (String message : new String[] {"error:Already subscribed,topic:publicTrade.A", "ALREADY SUBSCRIBED"}) {
+            assertEquals(new StreamMessage.Reply(7, false, true), parse("{\"success\":false,\"ret_msg\":\""
+                    + message + "\",\"req_id\":\"7\",\"op\":\"subscribe\"}"));
+        }
+    }
+
+    @Test
+    void whatItThrowsDoesNotQuoteTheInput() {
+        UnreadableMessageException thrown = unreadable(TRADES.replace("\"16578\"", "\"1\\u001b[31m\\n\""));
+
+        assertNull(thrown.getCause());
+        assertEquals("Unreadable Bybit message", thrown.getMessage());
+    }
+
     /** As in Bybit's examples. */
     @Test
     void readsRepliesThatDoNotSayWhatTheyAnswer() throws IOException {

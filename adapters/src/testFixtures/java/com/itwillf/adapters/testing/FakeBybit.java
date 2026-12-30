@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.NavigableMap;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -46,7 +47,7 @@ public final class FakeBybit extends LocalServer {
                 Duration.ofSeconds(1), Duration.ofMillis(500), Duration.ofMillis(100), Duration.ofSeconds(1),
                 Duration.ofMillis(20),
                 // The pair list is read so often here that Bybit's limit would stop it.
-                1_000_000);
+                1_000_000, Set.of());
     }
 
     @Override
@@ -90,7 +91,7 @@ public final class FakeBybit extends LocalServer {
         return "/v5/market/kline";
     }
 
-    /** Newest first. Unlike the real ones, they leave out the minutes without a trade. */
+    /** Newest first, from the first trade up to now, those without a trade included. */
     @Override
     protected String candles(Fields query) {
         String symbol = query.getValue("symbol");
@@ -101,11 +102,38 @@ public final class FakeBybit extends LocalServer {
         NavigableMap<Long, Candle> all = new TreeMap<>();
         candles(symbol, 0, Long.MAX_VALUE, Integer.MAX_VALUE)
                 .forEach((minute, candle) -> all.merge(start(interval, minute), candle, Candle::then));
+        addQuiet(all, interval);
         return result("{\"category\":\"spot\",\"symbol\":" + quoted(symbol) + ",\"list\":["
                 + all.subMap(from, true, Math.max(from, to), true).descendingMap().entrySet().stream()
                         .limit(Long.parseLong(query.getValue("limit")))
                         .map(entry -> candle(entry.getKey(), entry.getValue()))
                         .collect(Collectors.joining(",")) + "]}");
+    }
+
+    /** They have the last price, and no volume. */
+    private static void addQuiet(NavigableMap<Long, Candle> candles, String interval) {
+        if (candles.isEmpty()) {
+            return;
+        }
+        double price = 0;
+        long now = System.currentTimeMillis();
+        for (long at = candles.firstKey(); at <= now; at = next(interval, at)) {
+            Candle candle = candles.get(at);
+            if (candle == null) {
+                candles.put(at, new Candle(new Bar(price, price, price, price, 0, 0, 0), 0, 0));
+            } else {
+                price = candle.bar().close();
+            }
+        }
+    }
+
+    private static long next(String interval, long start) {
+        return switch (interval) {
+            case "1" -> start + 60_000;
+            case "60" -> start + 3_600_000;
+            case "D" -> start + 86_400_000;
+            default -> start(interval, start + 32L * 86_400_000); // Some day of the next month.
+        };
     }
 
     private static long start(String interval, long minute) {
@@ -192,7 +220,15 @@ public final class FakeBybit extends LocalServer {
 
     @Override
     protected String answer(Asked asked, boolean accepted) {
-        String message = asked.kind() == Kind.PING ? "pong" : accepted ? "" : "Invalid topic";
+        return answer(asked, accepted, asked.kind() == Kind.PING ? "pong" : accepted ? "" : "Invalid topic");
+    }
+
+    @Override
+    protected String answerAlready(Asked asked) {
+        return answer(asked, false, "error:Already subscribed,topic:" + asked.topics().getFirst());
+    }
+
+    private String answer(Asked asked, boolean accepted, String message) {
         return "{\"success\":" + accepted + ",\"ret_msg\":\"" + message
                 + "\",\"conn_id\":\"2324d924-aa4d-45b0-a858-7b8be29ab52b\""
                 + (repeatingIds ? ",\"req_id\":" + quoted(asked.id()) : "")

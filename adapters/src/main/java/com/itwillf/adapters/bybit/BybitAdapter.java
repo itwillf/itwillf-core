@@ -6,7 +6,8 @@ import com.itwillf.adapters.common.StreamingAdapter;
 public final class BybitAdapter extends StreamingAdapter {
 
     public BybitAdapter(BybitSettings settings) {
-        super(new BybitProtocol(), new BybitRest(settings.rest(), settings.requestsPerMinute()),
+        super(new BybitProtocol(), new BybitRest(settings.rest(), settings.requestsPerMinute(),
+                settings.knownStocks()),
                 settings.streaming());
     }
 }

@@ -82,6 +82,22 @@ class BybitAdapterTest {
         assertEquals(2, bybit.connections());
     }
 
+    /** It is not known what Bybit does with the good topics of a refused request. */
+    @Test
+    void pairsThatBybitKeptOfARefusedRequestAreCovered() {
+        bybit.keepGoodTopics(true);
+        bybit.refusePair(B, true);
+
+        start(List.of(A, B, "CCCUSDT"));
+        listener.awaitCovered(A, 1);
+        listener.awaitCovered("CCCUSDT", 1);
+        trade(A, 1);
+        listener.awaitTrade(A, 1);
+
+        assertEquals(0, coveredTimes(B));
+        assertEquals(1, bybit.connections());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aBusyConnectionIsPinged(boolean repeatIds) {

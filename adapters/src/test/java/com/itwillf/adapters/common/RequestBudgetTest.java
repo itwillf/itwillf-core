@@ -132,6 +132,30 @@ class RequestBudgetTest {
     }
 
     @Test
+    void holdsWhatIsTooMuchForFiveSeconds() throws Exception {
+        RequestBudget narrow = new RequestBudget(10, 4, clock::get);
+        narrow.take(3);
+        advance(Duration.ofSeconds(1));
+        narrow.take(1);
+
+        Thread next = new Thread(() -> {
+            try {
+                narrow.take(3);
+            } catch (Throwable e) {
+                failed.set(e);
+            }
+        });
+        next.start();
+        assertWaits(next);
+        advance(Duration.ofSeconds(4).minusNanos(1));
+        assertWaits(next);
+        advance(Duration.ofNanos(1));
+        assertPasses(next);
+        assertThrows(IllegalArgumentException.class, () -> narrow.take(5));
+        narrow.close();
+    }
+
+    @Test
     void refusesMoreThanAMinuteHolds() {
         assertThrows(IllegalArgumentException.class, () -> budget.take(11));
     }

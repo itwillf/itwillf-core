@@ -84,7 +84,8 @@ final class BinanceProtocol implements Protocol {
             return message(fields);
         } catch (RuntimeException e) {
             // Jackson 3 and the Trade constructor both report bad input with unchecked exceptions.
-            throw new IOException("Unreadable Binance message", e);
+            // The message of a NumberFormatException quotes the input, control characters included.
+            throw new IOException("Unreadable Binance message", e instanceof NumberFormatException ? null : e);
         }
     }
 

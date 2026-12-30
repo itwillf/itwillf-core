@@ -155,7 +155,7 @@ final class BinanceRest implements MarketRest {
             require(Double.isFinite(value) && value >= 0);
             return value;
         } catch (NumberFormatException e) {
-            throw new IOException("Binance candle makes no sense", e);
+            throw new IOException("Binance candle makes no sense"); // The cause would quote the input.
         }
     }
 

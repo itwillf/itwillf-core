@@ -1,6 +1,7 @@
 package com.itwillf.adapters.binance;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.itwillf.adapters.common.StreamMessage;
@@ -89,6 +90,14 @@ class BinanceProtocolTest {
             String text = TRADE.replace(change[0], change[1]);
             assertThrows(IOException.class, () -> parse(text), text);
         }
+    }
+
+    @Test
+    void whatItThrowsDoesNotQuoteTheInput() {
+        IOException thrown = assertThrows(IOException.class,
+                () -> parse(TRADE.replace("\"0.001\"", "\"1\\u001b[31m\\n\"")));
+
+        assertNull(thrown.getCause());
     }
 
     @Test

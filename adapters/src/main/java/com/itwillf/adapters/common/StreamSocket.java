@@ -620,8 +620,8 @@ final class StreamSocket implements WebSocket.Listener {
                             Math.min(trade.timeMs(), receivedMs + SecondBars.MAX_AHEAD_MS));
                 }
             }
-        } else if (message instanceof StreamMessage.Reply(long id, boolean ok)) {
-            answered(id, ok, receivedMs, receivedNanos);
+        } else if (message instanceof StreamMessage.Reply reply) {
+            answered(reply, receivedMs, receivedNanos);
         } else if (message instanceof StreamMessage.Pong(long token)) {
             ponged(token);
         } else if (message instanceof StreamMessage.Closing && !leaving) {
@@ -633,7 +633,8 @@ final class StreamSocket implements WebSocket.Listener {
         }
     }
 
-    private void answered(long id, boolean ok, long receivedMs, long receivedNanos) {
+    private void answered(StreamMessage.Reply reply, long receivedMs, long receivedNanos) {
+        long id = reply.id();
         if (id == StreamMessage.Reply.NO_ID && !unanswered.isEmpty()) {
             // Requests are answered in order, so this is about the oldest.
             id = unanswered.keySet().iterator().next();
@@ -642,6 +643,9 @@ final class StreamSocket implements WebSocket.Listener {
         if (sent == null) {
             return;
         }
+        // An earlier request was refused, but the exchange kept this pair of it. With several pairs
+        // nobody knows which one is meant.
+        boolean ok = reply.ok() || reply.already() && sent.request.of.size() == 1;
         List<String> symbols = new ArrayList<>();
         for (Subscription subscription : sent.request.of) {
             // The pair may have been unsubscribed since.

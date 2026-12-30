@@ -2,6 +2,7 @@ package com.itwillf.adapters.bybit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -14,12 +15,14 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.text.MessageFormat;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -27,9 +30,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class BybitRestTest {
 
@@ -68,7 +76,7 @@ class BybitRestTest {
         server.setExecutor(threads);
         server.start();
         rest = new BybitRest(URI.create("http://localhost:" + server.getAddress().getPort()), 1_200,
-                nanos::get, () -> NOW + nanos.get() / 1_000_000);
+                Set.of("AAPLX"), nanos::get, () -> NOW + nanos.get() / 1_000_000);
     }
 
     @AfterEach
@@ -172,9 +180,10 @@ class BybitRestTest {
         assertEquals(before + 2, asked.size());
     }
 
-    @Test
-    void tooManyRequestsStopAllUntilTheTimeThatBybitGives() throws Exception {
-        lastBody = error(10006);
+    @ParameterizedTest
+    @ValueSource(ints = {10006, 10018})
+    void tooManyRequestsStopAllUntilTheTimeThatBybitGives(int code) throws Exception {
+        lastBody = error(code);
         resetHeader = String.valueOf(NOW + 5_000);
 
         assertEquals(Duration.ofSeconds(5),
@@ -190,7 +199,7 @@ class BybitRestTest {
             lastBody = error(10006);
             resetHeader = header;
             BybitRest fresh = new BybitRest(URI.create("http://localhost:" + server.getAddress().getPort()),
-                    1_200, nanos::get, () -> NOW);
+                    1_200, Set.of(), nanos::get, () -> NOW);
             assertEquals(Duration.ofSeconds(1),
                     assertThrows(RateLimitedException.class, fresh::instruments, header).retryAfter());
             resetHeader = "9223372036854775807";
@@ -303,10 +312,99 @@ class BybitRestTest {
         assertEquals(2, asked.size());
     }
 
+    /** NOW is in January 2027. */
     @Test
-    void candlesThatContradictEachOtherAreAFailure() {
-        bodies.addAll(List.of(list(traded(JULY)), list()));
+    void anOldPairNeedsNoExactStart() throws Exception {
+        long day = JULY + 3 * DAY;
+        bodies.addAll(List.of(list(traded(JULY)), list(quiet(JULY))));
+        assertEquals(OptionalLong.of(JULY), rest.firstTradedMs(PAIR));
+        bodies.addAll(List.of(list(traded(JULY)), list(traded(day)), list()));
+        assertEquals(OptionalLong.of(day), rest.firstTradedMs(PAIR));
+        bodies.addAll(List.of(list(traded(JULY)), list(traded(day)), list(traded(day + HOUR)), list()));
+        assertEquals(OptionalLong.of(day + HOUR), rest.firstTradedMs(PAIR));
+    }
 
+    @Test
+    void candlesOfANewPairThatContradictEachOtherAreAFailure() {
+        long day = NOW / DAY * DAY;
+        long month = 1_798_761_600_000L; // 1 January 2027, 00:00 UTC.
+        bodies.addAll(List.of(list(traded(month)), list()));
         assertThrows(IOException.class, () -> rest.firstTradedMs(PAIR));
+        bodies.addAll(List.of(list(traded(month)), list(traded(day)), list()));
+        assertThrows(IOException.class, () -> rest.firstTradedMs(PAIR));
+    }
+
+    @Test
+    void whatItThrowsDoesNotQuoteTheInput() {
+        lastBody = list(candle(MINUTE, "1\\u001b[31m\\n", "2", "2", "2", "10"));
+
+        assertNull(assertThrows(IOException.class, this::candles).getCause());
+    }
+
+    private interface Task {
+        void run() throws Exception;
+    }
+
+    private static List<String> logOf(Task task) throws Exception {
+        List<String> messages = new CopyOnWriteArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord entry) {
+                messages.add(MessageFormat.format(entry.getMessage(), entry.getParameters()));
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger logger = Logger.getLogger(BybitRest.class.getName());
+        logger.addHandler(handler);
+        try {
+            task.run();
+        } finally {
+            logger.removeHandler(handler);
+        }
+        return messages;
+    }
+
+    /** AAPLX is among the known ones here. */
+    @Test
+    void namesTheStocksThatAreNotKnownOnce() throws Exception {
+        try (var in = getClass().getResourceAsStream("/bybit/instruments.json")) {
+            lastBody = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+
+        assertEquals(List.of("Bybit marks these as stocks, but coins.yml does not have them: HOODX"), logOf(() -> {
+            rest.instruments();
+            rest.instruments();
+        }));
+    }
+
+    @Test
+    void warnsOfFurtherPages() throws Exception {
+        lastBody = list().replace("\"list\"", "\"nextPageCursor\":\"\",\"list\"");
+        assertEquals(List.of(), logOf(rest::instruments));
+        lastBody = list().replace("]}", "],\"nextPageCursor\":\"abc\"}");
+        assertEquals(List.of("Bybit pair list: there are more pages, which are not read"), logOf(rest::instruments));
+    }
+
+    @Test
+    void sendsNoMoreThanAQuarterOfTheMinuteInFiveSeconds() throws Exception {
+        BybitRest small = new BybitRest(URI.create("http://localhost:" + server.getAddress().getPort()), 8,
+                Set.of(), nanos::get, () -> NOW);
+        lastBody = list();
+        small.instruments();
+        small.instruments();
+        Future<?> third = threads.submit(small::instruments);
+        Thread.sleep(300);
+        assertEquals(2, asked.size());
+
+        nanos.addAndGet(Duration.ofSeconds(5).toNanos());
+        third.get(10, TimeUnit.SECONDS);
+        small.close();
     }
 }
