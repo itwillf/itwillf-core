@@ -71,6 +71,13 @@ final class StreamSocket implements WebSocket.Listener {
 
         void unreadable(StreamSocket socket, String text, IOException why);
 
+        /**
+         * Trades of these pairs may have been in an unreadable message, and no id will show it. From
+         * now on their subscriptions are complete again. {@code beforeMs} is when the message before
+         * was read.
+         */
+        void missed(StreamSocket socket, List<String> symbols, long beforeMs);
+
         /** The exchange is about to close this connection. */
         void leaving(StreamSocket socket);
 
@@ -135,6 +142,8 @@ final class StreamSocket implements WebSocket.Listener {
     private boolean sending;
     private long lastRequestId;
     private long lastPingToken;
+    /** The token of the last ping that has left the outbox. */
+    private long lastPingSent;
     /** Null until it is open. */
     private Long openedNanos;
     /** Null until {@link #whenLasted} is called. */
@@ -329,6 +338,7 @@ final class StreamSocket implements WebSocket.Listener {
             if (request.id == probe) {
                 probeSentAt = clock();
             }
+            lastPingSent = request.id;
             String text = protocol.ping(request.id);
             sent = text == null
                     ? webSocket.sendPing(ByteBuffer.allocate(Long.BYTES).putLong(request.id).flip())
@@ -464,8 +474,9 @@ final class StreamSocket implements WebSocket.Listener {
     public CompletionStage<?> onPong(WebSocket from, ByteBuffer data) {
         arrived();
         // One that answers no ping of ours is allowed, and proves nothing.
-        received(from, data.remaining() == Long.BYTES
-                ? new StreamMessage.Pong(data.getLong()) : new StreamMessage.Other(), null, null);
+        long token = data.remaining() == Long.BYTES ? data.getLong() : StreamMessage.Pong.NO_TOKEN;
+        received(from, token == StreamMessage.Pong.NO_TOKEN
+                ? new StreamMessage.Other() : new StreamMessage.Pong(token), null, null);
         return null;
     }
 
@@ -481,7 +492,8 @@ final class StreamSocket implements WebSocket.Listener {
     }
 
     private void ponged(long token) {
-        if (token == StreamMessage.Pong.NO_TOKEN && !unansweredPings.isEmpty()) {
+        if (token == StreamMessage.Pong.NO_TOKEN && !unansweredPings.isEmpty()
+                && unansweredPings.firstKey() <= lastPingSent) {
             // Pings are answered in order, so this is about the oldest.
             token = unansweredPings.firstKey();
         }
@@ -497,16 +509,43 @@ final class StreamSocket implements WebSocket.Listener {
         long receivedMs = System.currentTimeMillis();
         long receivedNanos = System.nanoTime();
         handle(from, () -> {
+            long beforeMs = heardMs;
             heardMs = receivedMs;
             quietSince = clock();
             probe = 0;
             probeSentAt = null;
             if (unreadable != null) {
                 owner.unreadable(this, text, unreadable);
+                if (!protocol.consecutiveIds()) {
+                    List<String> missed = startAgain(unreadable, receivedMs, receivedNanos);
+                    if (!missed.isEmpty()) {
+                        owner.missed(this, missed, beforeMs);
+                    }
+                }
             } else {
                 read(message, receivedMs, receivedNanos);
             }
         });
+    }
+
+    /**
+     * Makes the accepted subscriptions that the message may have been about count as accepted now.
+     * What came on them before is then no proof of anything. Returns their symbols.
+     */
+    private List<String> startAgain(IOException unreadable, long receivedMs, long receivedNanos) {
+        String symbol = unreadable instanceof UnreadableMessageException known ? known.symbol() : null;
+        List<String> symbols = new ArrayList<>();
+        for (String each : symbol == null ? List.copyOf(subscriptions.keySet()) : List.of(symbol)) {
+            if (accepted(each) != null) {
+                Subscription again = new Subscription(each);
+                again.accepted = true;
+                again.acceptedMs = receivedMs + 1; // The lost trades may be as late as the message.
+                again.acceptedNanos = receivedNanos;
+                subscriptions.put(each, again);
+                symbols.add(each);
+            }
+        }
+        return symbols;
     }
 
     /** Takes a turn, unless the socket was discarded, and then asks for the next message. */

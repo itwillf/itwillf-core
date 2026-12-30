@@ -17,6 +17,8 @@ final class RecentIds {
      * none, or if it has caught up.
      */
     private Set<Long> duringOverlap;
+    /** The latest time of those trades. */
+    private long newestMs;
 
     boolean contains(long id) {
         for (int i = 0; i < count; i++) {
@@ -28,23 +30,26 @@ final class RecentIds {
     }
 
     /**
-     * Adds an id that is not there yet. Without a second connection, a new trade means that the
-     * present one has caught up with the one before, because trades come in the same order on both.
+     * Adds an id that is not there yet. Without a second connection, a trade later than all of the
+     * overlap means that the present one has caught up with the one before. A new trade that is
+     * older does not: the one before may have missed it.
      */
-    void add(long id, boolean overlapping) {
+    void add(long id, long timeMs, boolean overlapping) {
         if (count < REMEMBERED) {
             ids[count++] = id;
         } else {
             ids[oldest] = id;
             oldest = (oldest + 1) % REMEMBERED;
         }
-        if (!overlapping) {
-            duringOverlap = null;
-        } else {
+        if (overlapping) {
             if (duringOverlap == null) {
                 duringOverlap = new HashSet<>();
+                newestMs = timeMs;
             }
             duringOverlap.add(id);
+            newestMs = Math.max(newestMs, timeMs);
+        } else if (timeMs > newestMs) {
+            duringOverlap = null;
         }
     }
 }

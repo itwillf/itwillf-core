@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.itwillf.adapters.testing.FakeBinance;
 import com.itwillf.adapters.testing.RecordingListener;
 import com.itwillf.adapters.testing.RecordingListener.Connected;
+import com.itwillf.adapters.testing.RecordingListener.Covered;
 import com.itwillf.adapters.testing.RecordingListener.Gapped;
 import com.itwillf.core.market.Candles;
 import com.itwillf.core.market.Gap;
@@ -16,6 +17,7 @@ import com.itwillf.core.market.Trade;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,15 +32,18 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** What an exchange needs that has ids with gaps and pings of its own. Binance's tests cover the rest. */
 class StreamSlotTest {
 
     private static final String A = "AAAUSDT";
+    private static final String B = "BBBUSDT";
     private static final Duration NEVER = Duration.ofHours(23);
 
     private final FakeBinance server = new FakeBinance();
@@ -52,10 +57,12 @@ class StreamSlotTest {
     private final HttpClient client = HttpClient.newBuilder().executor(workers).build();
 
     // Changed by the tests that need other values.
+    private List<String> listed = List.of(A, B);
     private Duration rotateAfter;
     private Duration overlap = Duration.ofMillis(200);
     private Duration quiet = Duration.ofSeconds(1);
     private Duration keepAlive;
+    private Duration messageInterval = Duration.ofMillis(20);
 
     @AfterEach
     void close() {
@@ -71,14 +78,14 @@ class StreamSlotTest {
     private StreamSettings settings() {
         return new StreamSettings(server.settings().stream(), 400, Duration.ofMillis(200), rotateAfter, overlap,
                 Duration.ofSeconds(5), quiet, Duration.ofSeconds(1), keepAlive, Duration.ofMillis(100),
-                Duration.ofSeconds(1), Duration.ofMillis(20));
+                Duration.ofSeconds(1), messageInterval);
     }
 
-    /** Starts, and waits until the pair is covered and the connection is up. */
+    /** Starts, and waits until the pairs are covered and the connection is up. */
     private void watch() {
-        adapter = new StreamingAdapter(protocol, new OnePair(), settings());
+        adapter = new StreamingAdapter(protocol, new Pairs(listed), settings());
         adapter.start(listener);
-        listener.awaitCovered(A, 1);
+        listed.forEach(symbol -> listener.awaitCovered(symbol, 1));
         listener.await("connection", () -> listener.calls(Connected.class).contains(new Connected(0, true)));
     }
 
@@ -151,6 +158,7 @@ class StreamSlotTest {
 
     @Test
     void withoutConsecutiveIdsATradeOnBothConnectionsProvesThatNothingIsLost() {
+        listed = List.of(A);
         overlap = Duration.ofSeconds(10);
         quiet = NEVER;
         server.answerPings(false);
@@ -172,6 +180,7 @@ class StreamSlotTest {
 
     @Test
     void withoutConsecutiveIdsATradeOnTheNewConnectionAloneProvesNothing() {
+        listed = List.of(A);
         overlap = Duration.ofSeconds(10);
         quiet = NEVER;
         server.answerPings(false);
@@ -254,12 +263,187 @@ class StreamSlotTest {
         }
         FakeBinance.await("pings", () -> server.messagesOn(0).size() == 2);
 
+        server.sendPong(ByteBuffer.allocate(Long.BYTES).putLong(StreamMessage.Pong.NO_TOKEN).flip());
+        server.awaitRead(0);
+        assertFalse(isComplete(turns, socket, asked[0]));
+
         server.sendToAll("{\"pong\":true}");
         FakeBinance.await("first answer", () -> isComplete(turns, socket, asked[0]));
         assertFalse(isComplete(turns, socket, asked[1]));
 
         server.sendToAll("{\"pong\":true}");
         FakeBinance.await("second answer", () -> isComplete(turns, socket, asked[1]));
+    }
+
+    @Test
+    void aPongWithoutTokenAnswersNoPingThatWasNotSent() {
+        protocol.pingsAsText = true;
+        messageInterval = Duration.ofSeconds(1);
+        quiet = NEVER;
+        server.pingEvery(NEVER);
+        server.answerRequests(false);
+        Turns turns = new Turns(timers, workers);
+        AtomicBoolean opened = new AtomicBoolean();
+        StreamSocket socket = new StreamSocket(new Silent(opened), turns, protocol, settings());
+        turns.take(() -> socket.open(client, settings().stream()));
+        FakeBinance.await("connection", opened::get);
+        long[] asked = new long[1];
+        turns.take(() -> {
+            socket.subscribe(List.of(A)); // The ping has to wait for a second after this.
+            asked[0] = System.nanoTime();
+            socket.ping();
+        });
+
+        server.sendToAll("{\"pong\":true}");
+        server.awaitRead(0);
+        assertFalse(isComplete(turns, socket, asked[0]));
+
+        FakeBinance.await("ping", () -> protocol.pings.get() == 1);
+        server.sendToAll("{\"pong\":true}");
+        FakeBinance.await("answer", () -> isComplete(turns, socket, asked[0]));
+    }
+
+    private int coveredTimes(String symbol) {
+        return (int) listener.calls(Covered.class).stream()
+                .filter(covered -> covered.pairs().stream().anyMatch(pair -> pair.symbol().equals(symbol))).count();
+    }
+
+    private static Set<String> affected(String named) {
+        return named.isEmpty() ? Set.of(A, B) : Set.of(named);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {A, ""})
+    void withoutConsecutiveIdsAnUnreadableMessageIsAGap(String named) {
+        watch();
+        trade(5);
+        listener.awaitTrade(A, 5);
+        long before = System.currentTimeMillis();
+
+        server.sendToAll("unreadable " + named);
+        listener.awaitCovered(A, 2);
+        trade(90);
+        listener.awaitTrade(A, 90);
+
+        assertEquals(1, gaps().size());
+        assertEquals(affected(named), gaps().getFirst().symbols());
+        assertEquals(Gap.OPEN, gaps().getFirst().toMs());
+        assertEquals(named.isEmpty() ? 2 : 1, coveredTimes(B));
+        assertTrue(listener.calls(Covered.class).getLast().fromMs() >= before);
+        assertEquals(1, server.connections());
+    }
+
+    @Test
+    void aPairThatIsAlwaysUnreadableStaysInOneGapUntilItRecovers() {
+        watch();
+
+        for (int i = 0; i < 150; i++) { // Longer than the second after which it may recover.
+            server.sendToAll("unreadable " + A);
+            server.trade(B, 2.0, 3.0, Side.BUY, i + 1);
+            sleep(10);
+        }
+        listener.awaitTrade(B, 150);
+        assertEquals(2, gaps().size());
+        assertEquals(2, coveredTimes(A));
+        long last = System.currentTimeMillis();
+
+        listener.awaitCovered(A, 3);
+        long tookMs = System.currentTimeMillis() - last;
+        assertTrue(tookMs >= 800, "covered after " + tookMs + " ms");
+        assertEquals(2, gaps().size());
+        assertTrue(gaps().stream().allMatch(gap -> gap.symbols().equals(Set.of(A))));
+        assertEquals(1, coveredTimes(B));
+    }
+
+    /** The old connection dies, and has shown before that it had all until the new one was ready. */
+    @ParameterizedTest
+    @ValueSource(strings = {A, ""})
+    void anUnreadableMessageOnTheNextConnectionTakesItsProofAway(String named) {
+        overlap = Duration.ofSeconds(10);
+        quiet = NEVER;
+        watch();
+        server.announceShutdown();
+        FakeBinance.await("ping", () -> server.pingsOn(0) == 1);
+        trade(70);
+        server.trade(B, 2.0, 3.0, Side.BUY, 70);
+        listener.awaitTrade(A, 70);
+        listener.awaitTrade(B, 70);
+        server.awaitRead(0);
+        server.awaitRead(1);
+        server.sendTo(1, "unreadable " + named);
+        server.awaitRead(1);
+
+        server.cutConnection(0);
+        listener.awaitCovered(A, 2);
+        trade(90);
+        listener.awaitTrade(A, 90);
+
+        assertEquals(1, gaps().size());
+        assertEquals(affected(named), gaps().getFirst().symbols());
+        assertEquals(List.of(70L, 90L), listener.ids(A));
+    }
+
+    @Test
+    void aTradeOnBothConnectionsAfterTheUnreadableMessageIsProofAgain() {
+        overlap = Duration.ofSeconds(10);
+        quiet = NEVER;
+        watch();
+        server.announceShutdown();
+        FakeBinance.await("ping", () -> server.pingsOn(0) == 1);
+        server.sendTo(1, "unreadable " + A);
+        server.awaitRead(1);
+        trade(70);
+        listener.awaitTrade(A, 70);
+        server.awaitRead(1);
+
+        server.cutConnection(0);
+        trade(90);
+        listener.awaitTrade(A, 90);
+
+        assertEquals(List.of(), gaps());
+        assertEquals(List.of(70L, 90L), listener.ids(A));
+    }
+
+    /** The new connection has a trade that the old one could not read, and then many that it could. */
+    @Test
+    void aTradeThatOnlyTheNextConnectionCouldReadDoesNotLetRepetitionsThrough() {
+        overlap = Duration.ofSeconds(1);
+        List<Long> ids = scattered(1, 1_001);
+        watch();
+        server.announceShutdown();
+        FakeBinance.await("subscription", () -> server.connections() == 2 && server.isSubscribed(1, A));
+        server.sendTo(0, "unreadable " + A);
+        server.sendTo(1, "several " + A + " 7");
+        ids.forEach(this::trade);
+
+        FakeBinance.await("replacement", () -> server.isClosed(0));
+        trade(3);
+        listener.awaitTrade(A, 3);
+
+        List<Long> expected = new ArrayList<>(ids);
+        expected.addAll(List.of(7L, 3L));
+        assertEquals(expected, listener.ids(A));
+    }
+
+    @Test
+    void repetitionsAmongTheTradesOfOneMessageAreDropped() {
+        overlap = Duration.ofSeconds(1);
+        watch();
+        server.sendToAll("several " + A + " 50,20,70");
+        server.sendToAll("several " + A + " 20,90,70,90,10");
+        listener.awaitTrade(A, 10);
+        assertEquals(List.of(50L, 20L, 70L, 90L, 10L), listener.ids(A));
+
+        server.announceShutdown();
+        FakeBinance.await("subscription", () -> server.connections() == 2 && server.isSubscribed(1, A));
+        server.sendToAll("several " + A + " 10,40,30");
+        server.sendTo(1, "several " + A + " 40,30,60,60,80");
+        FakeBinance.await("replacement", () -> server.isClosed(0));
+        trade(3);
+        listener.awaitTrade(A, 3);
+
+        assertEquals(List.of(50L, 20L, 70L, 90L, 10L, 40L, 30L, 60L, 80L, 3L), listener.ids(A));
+        assertEquals(List.of(), gaps());
     }
 
     private static boolean isComplete(Turns turns, StreamSocket socket, long nanos) {
@@ -281,6 +465,8 @@ class StreamSlotTest {
         private static final Pattern TRADE =
                 Pattern.compile("\"s\":\"(\\w+)\",\"a\":(\\d+),.*\"T\":(\\d+)");
         private static final Pattern REPLY = Pattern.compile("\\{\"result\":null,\"id\":(\\d+)}");
+        private static final Pattern SEVERAL = Pattern.compile("several (\\w+) (.+)");
+        private static final Pattern UNREADABLE = Pattern.compile("unreadable (\\w*)");
         /** The server answers every request alike, so the id tells the pings apart. */
         private static final long FIRST_PING = 1_000_000;
 
@@ -303,6 +489,17 @@ class StreamSlotTest {
             if (trade.find()) {
                 return new StreamMessage.Trades(List.of(new Trade("test", trade.group(1), 2.0, 3.0, Side.BUY,
                         Long.parseLong(trade.group(3)), Long.parseLong(trade.group(2)))));
+            }
+            Matcher several = SEVERAL.matcher(text);
+            if (several.matches()) {
+                return new StreamMessage.Trades(Stream.of(several.group(2).split(","))
+                        .map(id -> new Trade("test", several.group(1), 2.0, 3.0, Side.BUY,
+                                System.currentTimeMillis(), Long.parseLong(id))).toList());
+            }
+            Matcher unreadable = UNREADABLE.matcher(text);
+            if (unreadable.matches()) {
+                throw unreadable.group(1).isEmpty() ? new IOException("expected by the test")
+                        : new UnreadableMessageException("expected by the test", unreadable.group(1), null);
             }
             Matcher reply = REPLY.matcher(text);
             if (reply.matches()) {
@@ -351,10 +548,11 @@ class StreamSlotTest {
         }
     }
 
-    private static final class OnePair implements MarketRest {
+    private record Pairs(List<String> symbols) implements MarketRest {
         @Override
         public List<Instrument> instruments() {
-            return List.of(new Instrument("test", A, "AAA", "USDT"));
+            return symbols.stream()
+                    .map(symbol -> new Instrument("test", symbol, symbol.replace("USDT", ""), "USDT")).toList();
         }
 
         @Override
@@ -394,6 +592,10 @@ class StreamSlotTest {
 
         @Override
         public void unreadable(StreamSocket socket, String text, IOException why) {
+        }
+
+        @Override
+        public void missed(StreamSocket socket, List<String> symbols, long beforeMs) {
         }
 
         @Override

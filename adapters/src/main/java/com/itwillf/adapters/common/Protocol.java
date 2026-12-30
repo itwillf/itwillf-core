@@ -13,7 +13,11 @@ public interface Protocol {
     /** Where to connect, given the address of the exchange's streams. */
     URI endpoint(URI stream);
 
-    /** @throws IOException if the text makes no sense */
+    /**
+     * @throws IOException if the text makes no sense. Without consecutive ids that counts as a loss
+     *                     for every pair of the connection, unless it is an
+     *                     {@link UnreadableMessageException} that names one
+     */
     StreamMessage parse(String text) throws IOException;
 
     /** A request to start the trade streams of these pairs. */

@@ -376,6 +376,16 @@ public final class FakeBinance implements FakeExchange {
         connections.forEach(connection -> connection.send(text));
     }
 
+    /** Sends this text only on the connection opened as number {@code index}, counted from 0. */
+    public void sendTo(int index, String text) {
+        connections.get(index).send(text);
+    }
+
+    /** Sends a pong that nobody asked for on every present connection. */
+    public void sendPong(ByteBuffer payload) {
+        connections.forEach(connection -> connection.session.sendPong(payload.duplicate(), Callback.NOOP));
+    }
+
     public void announceShutdown() {
         connections.forEach(Connection::announceShutdown);
     }

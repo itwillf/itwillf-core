@@ -61,6 +61,8 @@ final class StreamSlot implements StreamSocket.Owner {
     private Turns.Timer reopening;
     /** Lets {@code next} take over. */
     private Turns.Timer takeover;
+    /** Covers the pairs again that missed trades often. Null if there are none. */
+    private Turns.Timer recovery;
     /** What the listener was told last. Null before that. */
     private Boolean up;
 
@@ -83,6 +85,8 @@ final class StreamSlot implements StreamSocket.Owner {
         long lastTradeMs = -1;
         /** With how many pairs, at most, it shares a subscription message. */
         int batch;
+        /** When an unreadable message may last have hidden a trade. Null if none has. */
+        Long missedNanos;
         /** Null if ids are consecutive, because {@code lastId} is enough then. */
         final RecentIds recent;
 
@@ -344,7 +348,7 @@ final class StreamSlot implements StreamSocket.Owner {
             return false;
         }
         if (pair.recent != null) {
-            pair.recent.add(trade.id(), next != null);
+            pair.recent.add(trade.id(), trade.timeMs(), next != null);
         } else if (pair.counting && trade.id() - 1 > pair.lastId) {
             // A time far ahead is not believable, and would leave the pair unknown until then.
             long tradeMs = Math.min(trade.timeMs(), receivedMs + SecondBars.MAX_AHEAD_MS);
@@ -372,6 +376,59 @@ final class StreamSlot implements StreamSocket.Owner {
     public void unreadable(StreamSocket socket, String text, IOException why) {
         logSometimes("Unreadable message on connection " + number + ": "
                 + printable(text.substring(0, Math.min(text.length(), 200))), why);
+    }
+
+    /**
+     * A gap up to now. But a pair to which this happens again and again stays in one gap until its
+     * messages have been readable for a while, or the listener would hear of each of them.
+     */
+    @Override
+    public void missed(StreamSocket socket, List<String> symbols, long beforeMs) {
+        if (socket != active) {
+            return; // The new start of its subscriptions is all that a takeover needs.
+        }
+        lose(symbols.stream().map(pairs::get).toList(), beforeMs);
+        List<String> again = new ArrayList<>();
+        for (String symbol : symbols) {
+            Pair pair = pairs.get(symbol);
+            if (pair.missedNanos == null || readableForMs(pair) >= settings.backoffMax().toMillis()) {
+                again.add(symbol);
+            }
+            pair.missedNanos = System.nanoTime();
+        }
+        cover(again);
+        if (again.size() < symbols.size() && recovery == null) {
+            recovery = turns.after(settings.backoffMax(), this::recover);
+        }
+    }
+
+    private static long readableForMs(Pair pair) {
+        return (System.nanoTime() - pair.missedNanos) / 1_000_000;
+    }
+
+    /** Covers the pairs whose messages have been readable for long enough, and waits for the others. */
+    private void recover() {
+        recovery = null;
+        if (active == null) {
+            return; // The next connection covers them.
+        }
+        List<String> again = new ArrayList<>();
+        long longestMs = -1;
+        for (Pair pair : pairs.values()) {
+            String symbol = pair.instrument.symbol();
+            if (!pair.covered && pair.missedNanos != null && active.accepted(symbol) != null) {
+                long readableMs = readableForMs(pair);
+                if (readableMs >= settings.backoffMax().toMillis()) {
+                    again.add(symbol);
+                } else {
+                    longestMs = Math.max(longestMs, readableMs);
+                }
+            }
+        }
+        cover(again);
+        if (longestMs >= 0) {
+            recovery = turns.after(settings.backoffMax().minusMillis(longestMs), this::recover);
+        }
     }
 
     @Override
