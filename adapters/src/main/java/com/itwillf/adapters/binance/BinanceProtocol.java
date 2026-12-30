@@ -9,6 +9,7 @@ import java.io.StringWriter;
 import java.net.URI;
 import java.util.List;
 import java.util.Locale;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -84,8 +85,9 @@ final class BinanceProtocol implements Protocol {
             return message(fields);
         } catch (RuntimeException e) {
             // Jackson 3 and the Trade constructor both report bad input with unchecked exceptions.
-            // The message of a NumberFormatException quotes the input, control characters included.
-            throw new IOException("Unreadable Binance message", e instanceof NumberFormatException ? null : e);
+            // The messages of these two quote the input, control characters included.
+            throw new IOException("Unreadable Binance message",
+                    e instanceof JacksonException || e instanceof NumberFormatException ? null : e);
         }
     }
 

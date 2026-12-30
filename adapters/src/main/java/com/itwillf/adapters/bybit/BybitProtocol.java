@@ -15,6 +15,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -58,6 +59,8 @@ final class BybitProtocol implements Protocol {
         String quantity;
         String price;
         String id;
+        /** Agreed away from the order book, so its price says nothing about the market. */
+        boolean block;
     }
 
     @Override
@@ -131,9 +134,9 @@ final class BybitProtocol implements Protocol {
             if (fields.isNoTrade()) {
                 return new StreamMessage.Other(); // Broken, but nothing is lost with it.
             }
-            // The message of a NumberFormatException quotes the input, control characters included.
+            // The messages of these two quote the input, control characters included.
             throw new UnreadableMessageException("Unreadable Bybit message", fields.tradedSymbol(),
-                    e instanceof NumberFormatException ? null : e);
+                    e instanceof JacksonException || e instanceof NumberFormatException ? null : e);
         }
     }
 
@@ -184,6 +187,7 @@ final class BybitProtocol implements Protocol {
                 case "p" -> trade.price = string;
                 // Text, according to the documentation.
                 case "i" -> trade.id = value == JsonToken.VALUE_NUMBER_INT ? parser.getString() : string;
+                case "BT" -> trade.block = value == JsonToken.VALUE_TRUE;
                 default -> { }
             }
             parser.skipChildren();
@@ -230,11 +234,11 @@ final class BybitProtocol implements Protocol {
         if (data == null) {
             throw new UnreadableMessageException("Bybit message without trades", symbol, null);
         }
-        if (data.isEmpty()) {
-            return new StreamMessage.Other();
-        }
         List<Trade> trades = new ArrayList<>(data.size());
         for (RawTrade raw : data) {
+            if (raw.block) {
+                continue;
+            }
             if (raw.timeMs == null || raw.quantity == null || raw.price == null || raw.id == null
                     || raw.id.isEmpty() || !symbol.equals(raw.symbol)) {
                 throw new UnreadableMessageException("Bybit trade with a field missing or of another pair",
@@ -247,7 +251,7 @@ final class BybitProtocol implements Protocol {
             trades.add(new Trade("bybit", symbol, Double.parseDouble(raw.price),
                     Double.parseDouble(raw.quantity), side(raw.side, symbol), timeMs, id(raw.id)));
         }
-        return new StreamMessage.Trades(trades);
+        return trades.isEmpty() ? new StreamMessage.Other() : new StreamMessage.Trades(trades);
     }
 
     private static Side side(String taker, String symbol) throws IOException {

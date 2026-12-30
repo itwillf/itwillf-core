@@ -13,7 +13,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.zip.GZIPInputStream;
 
-/** Reads the trades of a pair and day as Bybit's archive has them, and folds them as the scanner does. */
+/**
+ * Reads the trades of a pair and day as Bybit's archive has them, and folds them as the scanner does.
+ * The archive does not say which are block trades, so unlike the scanner this cannot leave them out.
+ */
 final class BybitDay {
 
     private static final String HEADER = "id,timestamp,price,volume,side,rpi";

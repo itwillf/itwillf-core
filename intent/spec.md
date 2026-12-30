@@ -119,6 +119,8 @@ A new exchange is one new subpackage implementing this contract, plus its regist
 | Gap check | aggregate trade ids are consecutive per symbol | no consecutive id assumed; any disconnect is a gap, and so is a trade message that cannot be read |
 | Rotation | the server disconnects at 24 hours, so open the replacement early and overlap | only on failure |
 
+Bybit's block trades (`BT` is true) are left out: they are agreed away from the order book, so their price could look like a move that never was.
+
 Use about 400 pairs per connection, so one lost connection affects few pairs **(call)**. Overlapping connections drop duplicates by trade id. Reconnect with backoff and jitter.
 
 **Not verified against the real Bybit** (2026-12-30), because it refuses the country where the adapter was built. The code is meant to work either way:

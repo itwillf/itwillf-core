@@ -95,6 +95,21 @@ class BybitProtocolTest {
 
         assertNull(thrown.getCause());
         assertEquals("Unreadable Bybit message", thrown.getMessage());
+        // Jackson's message would have the word in it.
+        assertNull(unreadable("\u001b[31m").getCause());
+        assertNull(unreadable("{\"a\":x\u001b[31m}").getCause());
+    }
+
+    /** They are agreed away from the order book, at a price that says nothing about the market. */
+    @Test
+    void leavesOutBlockTrades() throws IOException {
+        String second = "28\",\"BT\":";
+        var both = (StreamMessage.Trades) parse(TRADES);
+
+        assertEquals(new StreamMessage.Trades(both.trades().subList(0, 1)),
+                parse(TRADES.replace(second + "false", second + "true")));
+        assertEquals(new StreamMessage.Other(), parse(TRADES.replace("\"BT\":false", "\"BT\":true")));
+        assertEquals(both, parse(TRADES.replace("\"BT\":false,", "")));
     }
 
     /** As in Bybit's examples. */

@@ -339,6 +339,15 @@ class BybitRestTest {
         lastBody = list(candle(MINUTE, "1\\u001b[31m\\n", "2", "2", "2", "10"));
 
         assertNull(assertThrows(IOException.class, this::candles).getCause());
+        assertDoesNotQuote("\u001b[31m");
+        assertDoesNotQuote("{\"retCode\":x\u001b[31m}");
+    }
+
+    private void assertDoesNotQuote(String answer) {
+        lastBody = answer;
+        IOException thrown = assertThrows(IOException.class, this::candles);
+        assertNull(thrown.getCause(), answer);
+        assertFalse(thrown.getMessage().contains("\u001b"), answer);
     }
 
     private interface Task {

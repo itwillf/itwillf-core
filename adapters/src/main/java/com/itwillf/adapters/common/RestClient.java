@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.ObjectReadContext;
+import tools.jackson.core.exc.StreamReadException;
 import tools.jackson.core.json.JsonFactory;
 
 /** Sends GET requests that share one {@link RequestBudget}, and reads JSON answers. Thread-safe. */
@@ -77,7 +78,9 @@ public final class RestClient implements AutoCloseable {
                         throw interrupted;
                     }
                 }
-                throw new IOException(exchange + " " + what + " could not be read", e);
+                // What is wrong with the JSON would quote the input, control characters included.
+                throw new IOException(exchange + " " + what + " could not be read",
+                        e instanceof StreamReadException ? null : e);
             } finally {
                 deadline.cancel(false);
             }

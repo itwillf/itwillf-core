@@ -1,6 +1,8 @@
 package com.itwillf.adapters.binance;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -193,6 +195,16 @@ class BinanceRestTest {
                 "{\"symbols\":[{\"symbol\":\"ETH"}) {
             body = bad;
             assertThrows(IOException.class, this::instruments, bad);
+        }
+    }
+
+    @Test
+    void whatItThrowsDoesNotQuoteTheInput() {
+        for (String bad : new String[] {"\u001b[31m", "{\"symbols\":x\u001b[31m}"}) {
+            body = bad;
+            IOException thrown = assertThrows(IOException.class, this::instruments, bad);
+            assertNull(thrown.getCause(), bad);
+            assertFalse(thrown.getMessage().contains("\u001b"), bad);
         }
     }
 

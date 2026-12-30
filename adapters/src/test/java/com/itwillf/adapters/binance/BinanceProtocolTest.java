@@ -98,6 +98,9 @@ class BinanceProtocolTest {
                 () -> parse(TRADE.replace("\"0.001\"", "\"1\\u001b[31m\\n\"")));
 
         assertNull(thrown.getCause());
+        // Jackson's message would have the word in it.
+        assertNull(assertThrows(IOException.class, () -> parse("\u001b[31m")).getCause());
+        assertNull(assertThrows(IOException.class, () -> parse("{\"a\":x\u001b[31m}")).getCause());
     }
 
     @Test
