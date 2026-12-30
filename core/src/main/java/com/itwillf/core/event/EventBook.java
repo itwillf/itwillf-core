@@ -14,11 +14,11 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.stream.Stream;
 
 /**
  * Turns the detections of all exchanges into one event per coin, and follows each until it is over
@@ -28,8 +28,8 @@ public final class EventBook {
 
     /** For this long after its end an event may reopen, and its start still counts. */
     private static final long AFTER_END_MS = 30 * 60_000;
-    private static final Comparator<Found> STRONGEST_FIRST =
-            Comparator.comparingDouble((Found found) -> found.detection().strength()).reversed();
+    private static final Comparator<Detection> STRONGEST_FIRST =
+            Comparator.comparingDouble(Detection::strength).reversed();
     /** The older of two events goes on when their coins are joined. */
     private static final Comparator<CoinEvent> OLDEST_FIRST =
             Comparator.comparingLong(CoinEvent::startMs).thenComparingLong(CoinEvent::detectedMs);
@@ -47,10 +47,6 @@ public final class EventBook {
     private long nowMs = Long.MIN_VALUE;
     /** The identities for which no two open events are about the same coin. */
     private long mergedVersion = -1;
-
-    /** @param atMs later than the detection if another exchange confirmed it later */
-    private record Found(Detection detection, long atMs) {
-    }
 
     /** @param coins of each exchange, in order; prices name coins by the key that identity gives */
     public EventBook(DetectionSettings settings, CoinIdentity identity, Map<String, CoinTable> coins,
@@ -109,12 +105,10 @@ public final class EventBook {
         events.forEach(event -> event.follow(nowMs, prices));
         mergeJoined(prices);
         List<Detection> inTime = detections.stream()
-                .filter(detection -> nowMs - detection.atMs() < CoinEvent.QUIET_MS)
-                .map(this::perUnit).toList();
+                .filter(detection -> nowMs - detection.atMs() < CoinEvent.QUIET_MS).toList();
         inTime.forEach(detection -> recentMoves.add(coins.listingOf(detection), detection));
-        // The same move may be found from both sides.
-        inTime.stream().flatMap(this::found).distinct().sorted(STRONGEST_FIRST)
-                .forEach(found -> handle(found.detection(), found.atMs(), prices));
+        inTime.stream().map(this::counted).sorted(STRONGEST_FIRST)
+                .forEach(detection -> handle(detection, prices));
 
         List<TrackedEvent> changed = new ArrayList<>();
         for (CoinEvent event : events) {
@@ -148,54 +142,37 @@ public final class EventBook {
         }
     }
 
-    /** With its price for one unit of the coin. */
-    private Detection perUnit(Detection detection) {
-        Instrument pair = detection.pair();
-        return detection.with(detection.startPrice() / coins.units(pair.exchange(), pair.base()),
-                detection.strength());
-    }
-
     /**
-     * If another exchange saw the same move, the stronger of the two counts for more. That may be
-     * the earlier one, which then counts again.
+     * With its price for one unit of the coin, and stronger if another exchange confirms it. An
+     * earlier detection never counts again: the price may have come back since.
      */
-    private Stream<Found> found(Detection detection) {
-        Detection other = confirming(detection);
-        if (other == null) {
-            return Stream.of(new Found(detection, detection.atMs()));
-        }
-        if (detection.strength() >= other.strength()) {
-            return Stream.of(new Found(confirmed(detection, other), detection.atMs()));
-        }
-        return Stream.of(new Found(confirmed(other, detection), Math.max(detection.atMs(), other.atMs())),
-                new Found(detection, detection.atMs()));
+    private Detection counted(Detection detection) {
+        Instrument pair = detection.pair();
+        OptionalDouble other = confirming(detection);
+        double bonus = other.isEmpty() ? 0 : settings.secondExchangeBonus()
+                * Math.min(detection.strength(), other.getAsDouble());
+        return detection.with(detection.startPrice() / coins.units(pair.exchange(), pair.base()),
+                detection.strength() + bonus);
     }
 
-    private Detection confirmed(Detection stronger, Detection weaker) {
-        return stronger.with(stronger.startPrice(),
-                stronger.strength() + settings.secondExchangeBonus() * weaker.strength());
-    }
-
-    /** The strongest of the same move on another exchange; or null. */
-    private Detection confirming(Detection detection) {
+    private OptionalDouble confirming(Detection detection) {
         return recentMoves.confirming(detection, coins.elsewhere(coins.listingOf(detection)));
     }
 
     /** Whether the price moves on this exchange only, though the coin is liquid on another one. */
     private boolean isAlone(Detection detection, String coin, Prices prices) {
-        return detection.price() && confirming(detection) == null
+        return detection.price() && confirming(detection).isEmpty()
                 && coins.liquidElsewhere(coin, detection.pair().exchange(), nowMs - HEARD_MS, nowMs,
                         prices) != null;
     }
 
-    /** @param foundMs when it was found, or confirmed by another exchange */
-    private void handle(Detection detection, long foundMs, Prices prices) {
+    private void handle(Detection detection, Prices prices) {
         String coin = coins.key(coins.listingOf(detection));
         Direction direction = CoinEvent.directionOf(detection);
         boolean opens = detection.strength() >= settings.pageBar();
         CoinEvent open = latest(coin, CoinEvent::isOpen);
         if (open != null) {
-            open.detected(foundMs);
+            open.detected(detection.atMs());
         }
 
         // Its newest move, which may be over, decides what counts as the other way.
@@ -219,7 +196,7 @@ public final class EventBook {
                 if (open != null) {
                     open.end(EndReason.OPPOSITE_MOVE, nowMs);
                 }
-                add(new CoinEvent(ids.get(), beyond, foundMs, move.pastStartMs(), startPrices, true, nowMs,
+                add(new CoinEvent(ids.get(), beyond, move.pastStartMs(), startPrices, true, nowMs,
                         coins, prices), beyond, prices);
                 return;
             }
@@ -240,7 +217,7 @@ public final class EventBook {
                 again.reopen(detection, nowMs, prices);
                 promote(again, detection, prices);
             } else if (detection.startPrice() > 0) {
-                add(new CoinEvent(ids.get(), detection, foundMs, detection.startMs(),
+                add(new CoinEvent(ids.get(), detection, detection.startMs(),
                         startPrices(detection, coin, prices), false, nowMs, coins, prices),
                         detection, prices);
             }

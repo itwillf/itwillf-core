@@ -1677,45 +1677,18 @@ class EventBookTest {
     }
 
     @Test
-    void theWeakerOneMayComeLast() {
-        for (int second : new int[] {70, 71}) {
-            book = newBook(1, withPageBar(9));
-            reports.clear();
-            alsoOnBybit();
-            join("XYZ");
-            second(10, 110, detection(XYZ, 10, 30, 0.1, true, false, 8));
-            assertTrue(reports.isEmpty());
-
-            second(second, times(12, move(ON_BYBIT, second, 0.05, 6)));
-
-            assertEquals(second == 70 ? 1 : 0, events().size());
-            if (second == 70) {
-                assertEquals(9.5, lastEvent().strength(), 1e-9);
-                assertEquals(30, lastEvent().windowSeconds());
-                assertEquals(8.0, lastEvent().volumeMultiple());
-                assertEquals("XYZUSDT", last().memory().leadSymbol());
-                assertEquals(at(-20), lastEvent().startedAt());
-                assertEquals(at(70), lastEvent().detectedAt());
-                assertEquals(List.of(8.0, 12.0), lastEvent().venues().stream()
-                        .map(Venue::volumeMultiple).toList());
-            }
-        }
-    }
-
-    @Test
-    void theWeakerOneLastMakesAnOpenEventStrongerAndAnAlert() {
+    void aWeakerOneThatComesLastCountsForItself() {
         alsoOnBybit();
         join("XYZ");
-        second(10, 110, detection(XYZ, 10, 30, 0.1, true, false, 11));
-        assertEquals(Level.MOVE, lastEvent().level());
+        second(10, 104, move(XYZ, 10, 0.04, 5.9));
 
-        second(12, times(12, move(ON_BYBIT, 12, 0.05, 4)));
+        second(20, move(ON_BYBIT, 20, 0.04, 5));
+        assertEquals(1, events().size());
 
-        assertEquals(12, lastEvent().strength(), 1e-9);
-        assertEquals(Level.ALERT, lastEvent().level());
-        assertEquals(at(12), lastEvent().alertedAt());
-        assertEquals(30, lastEvent().windowSeconds());
-        assertEquals(8.0, lastEvent().volumeMultiple());
+        assertEquals(6.25, lastEvent().strength(), 1e-9);
+        assertEquals("bybit:XYZUSDT", last().memory().leadSymbol());
+        assertEquals(at(10), lastEvent().startedAt());
+        assertEquals(at(20), lastEvent().detectedAt());
     }
 
     /** A connection that runs behind delivers the older of the two last. */
@@ -1730,6 +1703,66 @@ class EventBookTest {
             second(81, move(XYZ, late, 0.1, 8));
             assertEquals(late == 20 ? 1 : 0, events().size());
         }
+    }
+
+    @Test
+    void aSpikeThatIsGoneMakesNoAlertOfALaterMove() {
+        alsoOnBybit();
+        join("XYZ");
+        bybit.set(ON_BYBIT, ms(10), 130);
+        second(10, move(ON_BYBIT, 10, 0.3, 30));
+        bybit.set(ON_BYBIT, ms(15), 100);
+        pass(10, 29);
+
+        second(30, 103, move(XYZ, 30, 0.03, 7));
+        second(31, move(XYZ, 31, 0.03, 7));
+
+        assertEquals(1, events().size());
+        assertEquals("XYZUSDT", last().memory().leadSymbol());
+        assertEquals(Level.MOVE, lastEvent().level());
+        assertEquals(30, lastEvent().strength());
+    }
+
+    @Test
+    void aMoveBeforeOneTheOtherWayDoesNotCountAgain() {
+        alsoOnBybit();
+        join("XYZ");
+        second(10, 110, move(XYZ, 10, 0.1, 11));
+        second(30, 96, move(XYZ, 30, -0.13, 26));
+        assertEquals(EndReason.OPPOSITE_MOVE, event(1).endReason());
+        assertEquals(Direction.DOWN, event(2).direction());
+        prices.set(XYZ, ms(32), 103);
+        bybit.set(ON_BYBIT, ms(32), 103);
+        pass(30, 49);
+
+        second(50, move(ON_BYBIT, 50, 0.03, 4));
+
+        assertEquals(2, events().size());
+        assertNull(event(2).endReason());
+    }
+
+    @Test
+    void aSilentExchangeDoesNotGetTheLeadBack() {
+        alsoOnBybit();
+        join("XYZ");
+        second(10, 110, move(XYZ, 10, 0.1, 11));
+        for (int s = 11; s <= 60; s++) {
+            // Nobody has noticed that it is silent, so its last price stands.
+            prices.behind(XYZ, Math.max(0, s - 12) * 1_000);
+            bybit.set(ON_BYBIT, ms(s), 108 + s * 0.1);
+            second(s, move(ON_BYBIT, s, 0.08, 7));
+        }
+
+        List<String> leads = new ArrayList<>();
+        for (TrackedEvent report : reports) {
+            String lead = report.memory().leadSymbol();
+            if (leads.isEmpty() || !leads.getLast().equals(lead)) {
+                leads.add(lead);
+            }
+        }
+        assertEquals(List.of("XYZUSDT", "bybit:XYZUSDT"), leads);
+        assertEquals(1, events().size());
+        assertFalse(lastEvent().dataInterrupted());
     }
 
     private static Detection times(double multiple, Detection d) {

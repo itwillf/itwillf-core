@@ -72,7 +72,7 @@ final class CoinEvent {
     private boolean changed;
 
     /** @param startPrices of the coin's pairs, with that of the detected one */
-    CoinEvent(UUID id, Detection first, long detectedMs, long startMs, Map<String, Double> startPrices,
+    CoinEvent(UUID id, Detection first, long startMs, Map<String, Double> startPrices,
               boolean afterOpposite, long nowMs, Coins coins, Prices prices) {
         this.coins = coins;
         this.afterOpposite = afterOpposite;
@@ -82,9 +82,9 @@ final class CoinEvent {
         listing = coins.listingOf(first);
         key = coins.key(listing);
         name = coins.name(listing);
-        this.detectedMs = detectedMs;
+        detectedMs = first.atMs();
         listedAt = first.listedAtMs() < 0 ? null : Instant.ofEpochMilli(first.listedAtMs());
-        lastDetectionMs = detectedMs;
+        lastDetectionMs = first.atMs();
         knownMs = nowMs;
         market = MarketSince.start(startMs, coins.exchanges(), prices);
         lead = new LeadPrice(first.pair(), startMs, startPrices.get(Coins.keyOf(first.pair())),
