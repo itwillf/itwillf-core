@@ -173,7 +173,14 @@ apps of the same Fly organization can reach. Run two web machines (`fly scale co
 or every deploy interrupts the page.
 
 After going back to a version from before Bybit, open events on Bybit alone stay on the page as they are
-until the newer version runs again and ends them.
+until the newer version runs again and ends them. To avoid that, first start the newer version once without
+Bybit, which ends them, and go back when it has taken over:
+
+```sh
+fly secrets set ITWILLF_EXCHANGES=binance -a itwillf-scanner
+```
+
+Remove it with `fly secrets unset` when you return to the newer version, or Bybit stays off.
 
 To deploy by hand, in this order:
 

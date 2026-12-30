@@ -300,8 +300,8 @@ The page is public from the first release that has real detections (section 12).
 
 Rows are unique by exchange, resolution and start, and inserting twice is harmless. The database is Fly Managed Postgres in `fra`, on the [Developer plan](https://docs.fly.io/postgres): 256 MB of memory, at most 5 GB of storage and 20 connections, with failover and a daily backup. This shapes the design:
 
-- Expected use is about 2–3 GB. A cleanup job deletes the oldest bars first if the database passes 3.5 GB, and never deletes events.
-- Events and their history are kept forever, so that a trading strategy can be designed against them (decided 2026-12-30). At about 100 events a day of half an hour each, that is an estimated 1.5–2 GB a year, nearly all of it history. After about two years it would push out bars, so it needs a smaller form or a larger plan before then.
+- Bars are expected to take about 2–3 GB. A cleanup job deletes the oldest bars first if the database passes 3.5 GB, and never deletes events.
+- Events and their history are kept forever, so that a trading strategy can be designed against them (decided 2026-12-30). At the 127 to 145 events a day of the replay with both exchanges, some of them with two venues, and half an hour each, that is an estimated 2–3 GB a year, nearly all of it history. If bars take what is expected, it starts to push out the oldest of them after 2 to 9 months, and would leave no room for any after 14 to 21 months. So it needs a smaller form or a larger plan within the first year.
 - Connections are budgeted: at most 3 per scanner. The web app uses none.
 - There is no point-in-time restore. Losing the database could lose up to a day of event history. Bars are backfilled again from the exchanges.
 - The plan pauses only when nothing is connected, which never happens here.
