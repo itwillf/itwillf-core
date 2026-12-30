@@ -216,7 +216,7 @@ class DetectorTest {
         TradingFloor own = new TradingFloor(new DetectionSettings(windows, usual.minDayVolumeUsd(),
                 usual.minWindowVolumeUsd(), usual.minWindowTrades(), usual.minVolumeMultiple(),
                 usual.volumeFloor(), usual.volumeFactor(), usual.confirmSeconds(), usual.pageBar(),
-                usual.alertBar(), usual.busyPeriods()));
+                usual.alertBar(), usual.secondExchangeBonus(), usual.busyPeriods()));
         own.open();
         for (Instrument pair : List.of(BTC, ETH, COIN)) {
             own.trading.move(pair, 0.04, 10);
@@ -450,6 +450,8 @@ class DetectorTest {
         trading.move(NEW, 0.2, 10);
         List<Detection> found = floor.run(20);
 
+        assertTrue(floor.detector.prices().isNew(NEW.base()));
+        assertFalse(floor.detector.prices().isNew(COIN.base()));
         assertEquals(Set.of(NEW), pairs(found));
         assertTrue(found.getFirst().strength() >= TestSettings.DEFAULT.pageBar());
         for (Detection detection : found) {
@@ -606,6 +608,8 @@ class DetectorTest {
         assertEquals(Set.of(lira), prices.pairsOf("USDT/TRY"));
         assertEquals(Set.of(), prices.pairsOf("USDT"));
         // Volumes are in dollars all the same.
+        assertEquals(prices.dayVolume(lira) / prices.dayVolume(inLira), 20, 1);
+        assertTrue(prices.dayVolume(lira) < 100 * VOLUME * 87_000 * 1.1);
         long nowMs = trading.nowMs();
         assertEquals(100 * VOLUME * 60 / 1.05, prices.volume(lira, nowMs - 60_000, nowMs), 1e6);
     }

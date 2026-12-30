@@ -12,4 +12,8 @@ public record Extreme(double price, long atMs, boolean isMostlyLost) {
     public Extreme {
         Numbers.requireFinite(price, "price");
     }
+
+    Extreme times(double factor) {
+        return new Extreme(price * factor, atMs, isMostlyLost);
+    }
 }

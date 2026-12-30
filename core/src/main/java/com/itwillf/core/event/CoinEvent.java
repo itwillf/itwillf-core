@@ -1,5 +1,6 @@
 package com.itwillf.core.event;
 
+import com.itwillf.core.coin.Listing;
 import com.itwillf.core.detect.Detection;
 import com.itwillf.core.detect.Prices;
 import com.itwillf.core.market.Instrument;
@@ -22,15 +23,22 @@ final class CoinEvent {
     /** Numbers are not reported more often than this. */
     private static final long NUMBERS_MS = 2_000;
     private static final int MAX_VENUES = 5;
+    /** The only exchange there was when events were stored without one. */
+    private static final String BEFORE_OTHERS = "binance";
 
     private final UUID id;
-    private final String coin;
+    /** Where its coin was first detected. With this it is looked up after a restart. */
+    private final Listing listing;
+    private final Coins coins;
+    /** What the coin is called among all exchanges. Changes when it is joined with another one. */
+    private String key;
+    private String name;
     private final long startMs;
     private final long detectedMs;
     private final Instant listedAt;
     /** Whether it took over the start of a move the other way. */
     private final boolean afterOpposite;
-    /** Dollars at the start, by symbol. */
+    /** Dollars at the start, by the names of the pairs. */
     private final Map<String, Double> startPrices;
     private final MarketSince market;
     private final LeadPrice lead;
@@ -41,7 +49,7 @@ final class CoinEvent {
     private String headline;
     private double strength;
     private Double multiple;
-    /** The pairs that were detected, in that order, by symbol. */
+    /** The pairs that were detected, in that order, by name. */
     private final Map<String, Venue> venues = new LinkedHashMap<>();
     private String chartUrl;
 
@@ -54,6 +62,8 @@ final class CoinEvent {
     private boolean interrupted;
     /** Until the first second after a restart. */
     private boolean resumed;
+    /** Whether it took in another one, which must not be stored as merged without this. */
+    private boolean hasTakenIn;
 
     private Event reported;
     /** Whether a number may differ from what was reported. */
@@ -61,44 +71,52 @@ final class CoinEvent {
 
     /** @param startPrices of the coin's pairs, with that of the detected one */
     CoinEvent(UUID id, Detection first, long startMs, Map<String, Double> startPrices,
-              boolean afterOpposite, long nowMs, Prices prices) {
+              boolean afterOpposite, long nowMs, Coins coins, Prices prices) {
+        this.coins = coins;
         this.afterOpposite = afterOpposite;
         this.id = id;
         this.startMs = startMs;
         this.startPrices = new HashMap<>(startPrices);
-        coin = first.coin();
+        listing = coins.listingOf(first);
+        key = coins.key(listing);
+        name = coins.name(listing);
         detectedMs = first.atMs();
         listedAt = first.listedAtMs() < 0 ? null : Instant.ofEpochMilli(first.listedAtMs());
         lastDetectionMs = first.atMs();
         knownMs = nowMs;
-        market = MarketSince.start(startMs, prices);
-        lead = new LeadPrice(coin, first.pair(), startMs,
-                startPrices.get(first.pair().symbol()), directionOf(first),
-                first.windowSeconds());
+        market = MarketSince.start(startMs, coins.exchanges(), prices);
+        lead = new LeadPrice(first.pair(), startMs, startPrices.get(Coins.keyOf(first.pair())),
+                directionOf(first), first.windowSeconds());
         liquidLead = isLiquid(first.pair(), prices);
         chartUrl = Links.chart(first.pair());
-        lead.read(nowMs, prices);
+        lead.read(key, nowMs, prices);
         add(first, nowMs, prices);
     }
 
     /** Goes on after a restart. */
-    CoinEvent(TrackedEvent stored) {
+    CoinEvent(TrackedEvent stored, Coins coins) {
+        this.coins = coins;
         Event event = stored.event();
-        EventMemory memory = stored.memory();
+        listing = listingOf(stored, coins);
+        key = coins.key(listing);
+        name = event.coin();
+        // Before there was a second exchange, a price was for one of the base, as in 1000CAT.
+        double units = stored.memory().ticker() != null
+                ? 1 : coins.units(listing.exchange(), event.coin());
+        EventMemory memory = stored.memory().perUnit(units);
         afterOpposite = memory.afterOpposite();
         id = event.id();
-        coin = event.coin();
         startMs = event.startedAt().toEpochMilli();
         detectedMs = event.detectedAt().toEpochMilli();
         listedAt = event.listedAt();
         startPrices = new HashMap<>(memory.startPrices());
-        market = new MarketSince(memory.marketAtStart(), event.market());
-        lead = new LeadPrice(event, memory);
+        market = new MarketSince(memory.marketAtStart(), event.market(), coins.exchanges());
+        lead = new LeadPrice(event, memory, units);
         level = event.level();
         headline = event.headline();
         strength = event.strength();
         multiple = event.volumeMultiple();
-        event.venues().forEach(venue -> venues.put(venue.pair(), venue));
+        event.venues().forEach(venue -> venues.put(keyOf(venue), venue));
         chartUrl = event.chartUrl();
         alertedAt = event.alertedAt();
         endedAt = event.endedAt();
@@ -108,6 +126,17 @@ final class CoinEvent {
         knownMs = memory.interruptedSinceMs();
         resumed = true;
         reported = event;
+    }
+
+    private static Listing listingOf(TrackedEvent stored, Coins coins) {
+        EventMemory memory = stored.memory();
+        return memory.exchange() != null && memory.ticker() != null
+                ? new Listing(memory.exchange(), memory.ticker())
+                : coins.listing(BEFORE_OTHERS, stored.event().coin());
+    }
+
+    private static String keyOf(Venue venue) {
+        return Listing.key(venue.exchange(), venue.pair());
     }
 
     static Direction directionOf(Detection detection) {
@@ -134,10 +163,24 @@ final class CoinEvent {
     /** What of a detection counts for this event. */
     Detection counted(Detection detection, Prices prices) {
         return !afterOpposite ? detection : beyondStart(detection, direction(),
-                startPrices(detection.pair(), prices).get(detection.pair().symbol()), prices);
+                startPrices(detection.pair(), prices).get(Coins.keyOf(detection.pair())), prices);
     }
 
     // Every second
+
+    /** Whether it is about the same coin as another one can change from one second to the next. */
+    void identify() {
+        key = coins.key(listing);
+        if (!isOpen()) {
+            // Nothing is published about it any more.
+            return;
+        }
+        String now = coins.name(listing);
+        if (!now.equals(name)) {
+            headline = Wording.renamed(headline, name, now);
+            name = now;
+        }
+    }
 
     /** Reads what became known of the lead's price. */
     void follow(long nowMs, Prices prices) {
@@ -155,7 +198,7 @@ final class CoinEvent {
             end(EndReason.DATA_LOST, nowMs);
             return;
         }
-        if (lead.read(nowMs, prices)) {
+        if (lead.read(key, nowMs, prices) || leadByOtherExchange(nowMs, prices)) {
             if (interrupted) {
                 // Nobody can tell whether it was quiet meanwhile.
                 lastDetectionMs = Math.min(nowMs, lastDetectionMs + nowMs - knownMs);
@@ -167,6 +210,28 @@ final class CoinEvent {
         if (!interrupted) {
             lead.judge(nowMs);
         }
+    }
+
+    /** So that an event goes on if only one of its exchanges falls silent. */
+    private boolean leadByOtherExchange(long nowMs, Prices prices) {
+        if (nowMs - knownMs <= INTERRUPTED_MS) {
+            return false;
+        }
+        // Newer than the lead's last price, or two silent exchanges would take turns.
+        Instrument other = coins.liquidElsewhere(key, leadExchange(), lead.readMs(), nowMs, prices);
+        if (other == null) {
+            return false;
+        }
+        passLeadTo(other, nowMs, prices);
+        return true;
+    }
+
+    private String leadExchange() {
+        if (lead.pair() != null) {
+            return lead.pair().exchange();
+        }
+        Venue venue = venues.get(lead.name());
+        return venue == null ? listing.exchange() : venue.exchange();
     }
 
     private void known(long nowMs) {
@@ -183,18 +248,15 @@ final class CoinEvent {
     /** A detection that belongs to this event. */
     void add(Detection detection, long nowMs, Prices prices) {
         Instrument pair = detection.pair();
-        startPrices.computeIfAbsent(pair.symbol(), symbol -> startPriceOf(pair, prices));
+        String pairKey = Coins.keyOf(pair);
+        startPrices.computeIfAbsent(pairKey, absent -> startPriceOf(pair, prices));
         boolean isLiquid = isLiquid(pair, prices);
-        if (isLiquid && !liquidLead && !pair.symbol().equals(lead.symbol())) {
+        if (isLiquid && !liquidLead && !pairKey.equals(lead.name())) {
             leadBy(pair, nowMs, prices);
         }
         liquidLead |= isLiquid;
 
-        boolean turns = direction() == Direction.NONE && detection.price() && !interrupted
-                && lead.isTowards(directionOf(detection));
-        if (turns) {
-            lead.turn(directionOf(detection));
-        }
+        boolean turns = turnTo(directionOf(detection));
         boolean strongest = detection.strength() > strength;
         if (strongest) {
             strength = detection.strength();
@@ -202,11 +264,11 @@ final class CoinEvent {
             lead.window(detection.windowSeconds(), interrupted, prices);
         }
         if (turns || strongest) {
-            headline = Wording.headline(direction(), lead.buySharePct(), coin);
+            headline = Wording.headline(direction(), lead.buySharePct(), name);
         }
-        if (strongest || !venues.containsKey(pair.symbol())) {
-            Venue known = venues.get(pair.symbol());
-            venues.put(pair.symbol(), new Venue(pair.exchange(), pair.symbol(),
+        if (strongest || !venues.containsKey(pairKey)) {
+            Venue known = venues.get(pairKey);
+            venues.put(pairKey, new Venue(pair.exchange(), pair.symbol(),
                     known == null ? 0 : known.priceChangePct(), finite(detection.multiple()),
                     Links.trade(pair)));
         }
@@ -216,18 +278,64 @@ final class CoinEvent {
         changed = true;
     }
 
+    /** Gives an event with volume only the direction of a move, if its price agrees. */
+    private boolean turnTo(Direction direction) {
+        boolean turns = direction() == Direction.NONE && direction != Direction.NONE && !interrupted
+                && lead.isTowards(direction);
+        if (turns) {
+            lead.turn(direction);
+        }
+        return turns;
+    }
+
+    /**
+     * Goes on for a younger event too, whose coin turned out to be the same. Of one that goes the
+     * other way, nothing counts for this one.
+     */
+    void takeIn(CoinEvent younger, long nowMs, Prices prices) {
+        hasTakenIn = true;
+        detected(younger.lastDetectionMs);
+        if (isAgainst(younger.direction())) {
+            return;
+        }
+        younger.startPrices.forEach(startPrices::putIfAbsent);
+        younger.venues.forEach(venues::putIfAbsent);
+        boolean turns = turnTo(younger.direction());
+        boolean stronger = younger.strength > strength;
+        if (stronger) {
+            strength = younger.strength;
+            multiple = younger.multiple;
+            lead.window(younger.lead.windowSeconds(), interrupted, prices);
+        }
+        if (turns || stronger) {
+            headline = Wording.headline(direction(), lead.buySharePct(), name);
+        }
+        if (younger.level == Level.ALERT) {
+            level = Level.ALERT;
+            alertedAt = alertedAt == null || younger.alertedAt.isBefore(alertedAt)
+                    ? younger.alertedAt : alertedAt;
+        }
+        if (!interrupted) {
+            lead.judge(nowMs);
+        }
+    }
+
     private void leadBy(Instrument pair, long nowMs, Prices prices) {
-        double startPrice = startPrices.computeIfAbsent(pair.symbol(),
-                symbol -> startPriceOf(pair, prices));
-        lead.passTo(pair, startPrice, nowMs, prices);
+        passLeadTo(pair, nowMs, prices);
+        known(nowMs);
+    }
+
+    private void passLeadTo(Instrument pair, long nowMs, Prices prices) {
+        double startPrice = startPrices.computeIfAbsent(Coins.keyOf(pair),
+                absent -> startPriceOf(pair, prices));
+        lead.passTo(pair, startPrice, key, nowMs, prices);
         liquidLead = isLiquid(pair, prices);
         chartUrl = Links.chart(pair);
-        known(nowMs);
     }
 
     /** A fading move never starts an alert, and nobody can tell while there is no data. */
     void promote(Detection detection, double alertBar, long nowMs, Prices prices) {
-        boolean dollars = detection.dollarPair() || !prices.liquid().containsKey(coin);
+        boolean dollars = detection.dollarPair() || !prices.liquid().containsKey(key);
         if (level == Level.MOVE && dollars && detection.strength() >= alertBar && !interrupted
                 && lead.phase() != Phase.FADING) {
             level = Level.ALERT;
@@ -249,6 +357,7 @@ final class CoinEvent {
     void reopen(Detection detection, long nowMs, Prices prices) {
         endReason = null;
         endedAt = null;
+        identify();
         detected(detection.atMs());
         replaceUnknownLead(detection.pair(), nowMs, prices);
         add(detection, nowMs, prices);
@@ -275,8 +384,17 @@ final class CoinEvent {
         return endReason;
     }
 
-    String coin() {
-        return coin;
+    /** Equal for events about the same coin. */
+    String key() {
+        return key;
+    }
+
+    long startMs() {
+        return startMs;
+    }
+
+    long detectedMs() {
+        return detectedMs;
     }
 
     Level level() {
@@ -303,7 +421,7 @@ final class CoinEvent {
     /** With that of this pair. */
     Map<String, Double> startPrices(Instrument pair, Prices prices) {
         Map<String, Double> all = new HashMap<>(startPrices);
-        all.computeIfAbsent(pair.symbol(), symbol -> startPriceOf(pair, prices));
+        all.computeIfAbsent(Coins.keyOf(pair), absent -> startPriceOf(pair, prices));
         return all;
     }
 
@@ -313,8 +431,8 @@ final class CoinEvent {
         return estimate > 0 ? estimate : lead.startPrice();
     }
 
-    private static boolean isLiquid(Instrument pair, Prices prices) {
-        return pair.equals(prices.liquid().get(pair.base()));
+    private boolean isLiquid(Instrument pair, Prices prices) {
+        return pair.equals(prices.liquid().get(key));
     }
 
     private static Double finite(double value) {
@@ -325,9 +443,9 @@ final class CoinEvent {
 
     /** Null if there is nothing to publish. */
     TrackedEvent report(long nowMs, Prices prices) {
-        boolean atOnce = reported == null || reported.phase() != phase()
+        boolean atOnce = reported == null || hasTakenIn || reported.phase() != phase()
                 || reported.level() != level || reported.direction() != direction()
-                || !reported.headline().equals(headline)
+                || !reported.coin().equals(name) || !reported.headline().equals(headline)
                 || reported.dataInterrupted() != isInterrupted()
                 || !Objects.equals(reported.endReason(), endReason);
         if (!atOnce && (!isOpen() || !changed
@@ -335,6 +453,7 @@ final class CoinEvent {
             return null;
         }
         changed = false;
+        hasTakenIn = false;
         Event event = event(nowMs, prices);
         if (!atOnce && PageNumbers.of(event).equals(PageNumbers.of(reported))) {
             return null;
@@ -352,41 +471,50 @@ final class CoinEvent {
     }
 
     private Event event(long nowMs, Prices prices) {
-        return new Event(id, 0, coin, level, phase(), direction(), headline,
+        return new Event(id, 0, name, level, phase(), direction(), headline,
                 Instant.ofEpochMilli(startMs), Instant.ofEpochMilli(detectedMs), alertedAt,
                 Instant.ofEpochMilli(nowMs), endedAt, endReason, lead.startPrice(),
                 lead.price(), lead.changePct(), lead.peakChangePct(), multiple, lead.windowSeconds(), lead.buySharePct(), strength,
-                currentVenues(prices), market.changes(prices), chartUrl, listedAt,
+                currentVenues(prices), market.changes(prices), chartUrl,
+                listedAt != null && prices.isNew(key) ? listedAt : null,
                 isInterrupted());
     }
 
     /** The lead first. A price that is not known now stays as it was. */
     private List<Venue> currentVenues(Prices prices) {
-        for (Instrument pair : prices.pairsOf(coin)) {
-            Venue venue = venues.get(pair.symbol());
+        for (Instrument pair : prices.pairsOf(key)) {
+            String pairKey = Coins.keyOf(pair);
+            Venue venue = venues.get(pairKey);
             if (venue != null) {
-                double change = pair.symbol().equals(lead.symbol()) ? lead.changePct()
-                        : 100 * (prices.price(pair) / startPrices.get(pair.symbol()) - 1);
+                double change = pairKey.equals(lead.name()) ? lead.changePct()
+                        : 100 * (prices.price(pair) / startPrices.get(pairKey) - 1);
                 if (Double.isFinite(change)) {
-                    venues.put(pair.symbol(), new Venue(venue.exchange(), venue.pair(), change,
+                    venues.put(pairKey, new Venue(venue.exchange(), venue.pair(), change,
                             venue.volumeMultiple(), venue.url()));
                 }
             }
         }
         List<Venue> ordered = new ArrayList<>(venues.values());
-        Venue first = venues.get(lead.symbol());
+        Venue first = venues.get(lead.name());
         if (first != null) {
             ordered.remove(first);
+        } else if (lead.pair() != null) {
+            // It leads since another exchange fell silent, and was not detected itself.
+            first = new Venue(lead.pair().exchange(), lead.pair().symbol(), lead.changePct(), null,
+                    Links.trade(lead.pair()));
+        }
+        if (first != null) {
             ordered.addFirst(first);
         }
         return ordered.subList(0, Math.min(MAX_VENUES, ordered.size()));
     }
 
     private EventMemory memory() {
-        return new EventMemory(lead.symbol(), startPrices, lead.peakPrice(), lead.peakVolume(),
+        return new EventMemory(lead.name(), startPrices, lead.peakPrice(), lead.peakVolume(),
                 lead.extremeMs(), lastDetectionMs,
                 isInterrupted() ? knownMs : EventMemory.NOT_INTERRUPTED, market.atStart(),
                 lead.buyVolume(), lead.totalVolume(), lead.pastStartMs(),
-                lead.highest(), lead.lowest(), afterOpposite);
+                lead.highest(), lead.lowest(), afterOpposite,
+                listing.exchange(), listing.ticker());
     }
 }

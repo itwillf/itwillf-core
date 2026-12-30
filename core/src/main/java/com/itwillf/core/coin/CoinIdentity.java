@@ -25,6 +25,8 @@ public final class CoinIdentity {
     private final CoinRules rules;
     /** By ticker, the sets of exchanges that stored links connect. */
     private final Map<String, List<Set<String>>> linked = new HashMap<>();
+    /** Grows with every link. */
+    private long version;
     /** The listings on their way to being joined, as of the latest check. */
     private Map<Pair, Run> runs = new HashMap<>();
     /** By ticker, the exchanges that listed it at the latest check. */
@@ -90,6 +92,11 @@ public final class CoinIdentity {
         return joined;
     }
 
+    /** Changes whenever a key may have. */
+    public long version() {
+        return version;
+    }
+
     /** The same for joined ones. */
     public String key(Listing listing) {
         return keys.computeIfAbsent(listing, this::newKey);
@@ -153,6 +160,7 @@ public final class CoinIdentity {
             return touches;
         });
         groups.add(merged);
+        version++;
     }
 
     /** Whether both prices are known and near enough to be of one coin. */

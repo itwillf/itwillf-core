@@ -22,11 +22,11 @@ final class LeadPrice {
     private static final double TINY = 1e-9;
     private static final long NEVER = EventMemory.NOT_PAST_START;
 
-    private final String coin;
     private final long startMs;
     /** After a restart, null until the pair is watched. */
     private Instrument pair;
-    private String symbol;
+    /** Its name in the event's memory. */
+    private String name;
     private Direction direction;
     private int windowSeconds;
     /** Never {@code OVER}: the event may go on. */
@@ -48,28 +48,29 @@ final class LeadPrice {
     private double buyVolume;
     private double totalVolume;
 
-    LeadPrice(String coin, Instrument pair, long startMs, double startPrice, Direction direction,
-              int windowSeconds) {
-        this.coin = coin;
+    LeadPrice(Instrument pair, long startMs, double startPrice, Direction direction, int windowSeconds) {
         this.startMs = startMs;
         this.pair = pair;
-        this.symbol = pair.symbol();
+        name = Coins.keyOf(pair);
         this.startPrice = startPrice;
         this.direction = direction;
         this.windowSeconds = windowSeconds;
         readFromStart();
     }
 
-    /** Goes on after a restart. */
-    LeadPrice(Event event, EventMemory memory) {
-        coin = event.coin();
+    /**
+     * Goes on after a restart.
+     *
+     * @param units of the coin that the event's prices are for
+     */
+    LeadPrice(Event event, EventMemory memory, double units) {
         startMs = event.startedAt().toEpochMilli();
-        symbol = memory.leadSymbol();
+        name = memory.leadSymbol();
         direction = event.direction();
         windowSeconds = event.windowSeconds();
-        startPrice = memory.startPrices().get(symbol);
+        startPrice = memory.startPrices().get(name);
         price = event.price() != null
-                ? event.price() : startPrice * (1 + event.priceChangePct() / 100);
+                ? event.price() / units : startPrice * (1 + event.priceChangePct() / 100);
         readMs = event.updatedAt().toEpochMilli();
         peakPrice = memory.peakPrice();
         peakVolume = memory.peakVolume();
@@ -107,10 +108,10 @@ final class LeadPrice {
     }
 
     /** Reads the seconds that have become known. False if there are none. */
-    boolean read(long nowMs, Prices prices) {
+    boolean read(String coin, long nowMs, Prices prices) {
         if (pair == null) {
             pair = prices.pairsOf(coin).stream()
-                    .filter(candidate -> candidate.symbol().equals(symbol))
+                    .filter(candidate -> Coins.keyOf(candidate).equals(name))
                     .findFirst().orElse(null);
         }
         // A pair that has come to stand for another coin has its price in another currency.
@@ -195,28 +196,24 @@ final class LeadPrice {
     }
 
     /** Another pair leads from now on, as if it had from the start as far as that is known. */
-    void passTo(Instrument newPair, double newStartPrice, long nowMs, Prices prices) {
+    void passTo(Instrument newPair, double newStartPrice, String coin, long nowMs, Prices prices) {
         double ratio = newStartPrice / startPrice;
         pair = newPair;
-        symbol = newPair.symbol();
+        name = Coins.keyOf(newPair);
         startPrice = newStartPrice;
         if (Double.isNaN(prices.priceAt(newPair, startMs))) {
             price *= ratio;
             peakPrice *= ratio;
             if (direction == Direction.NONE) {
-                highest = scaled(highest, ratio);
-                lowest = scaled(lowest, ratio);
+                highest = highest.times(ratio);
+                lowest = lowest.times(ratio);
             }
             // The last second again, now of this pair.
             readMs -= SECOND_MS;
         } else {
             readFromStart();
         }
-        read(nowMs, prices);
-    }
-
-    private static Extreme scaled(Extreme extreme, double ratio) {
-        return new Extreme(extreme.price() * ratio, extreme.atMs(), extreme.isMostlyLost());
+        read(coin, nowMs, prices);
     }
 
     /** An event with volume only goes by price from now on. */
@@ -271,8 +268,18 @@ final class LeadPrice {
         return pastStartMs;
     }
 
-    String symbol() {
-        return symbol;
+    String name() {
+        return name;
+    }
+
+    /** Null after a restart, until it is watched. */
+    Instrument pair() {
+        return pair;
+    }
+
+    /** The last second at which its price was known. */
+    long readMs() {
+        return readMs;
     }
 
     Direction direction() {

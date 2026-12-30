@@ -5,7 +5,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * What the pairs of one exchange cost and traded just now, in dollars. NaN if unknown or without a
+ * What pairs cost and traded just now, in dollars. NaN if unknown or without a
  * rate. Only a price of a pair such as USDT/TRY, where a currency's rate comes from, is in that
  * currency.
  *
@@ -26,8 +26,14 @@ public interface Prices {
     /** Up to 6 min back. */
     double volume(Instrument pair, long fromMs, long toMs);
 
+    /** What it traded in the past 24 hours, or since its listing if that is less. */
+    double dayVolume(Instrument pair);
+
     /** The pairs watched now. */
     Set<Instrument> pairsOf(String coin);
+
+    /** Whether every pair of the coin was listed within the past 24 hours. True if there is none. */
+    boolean isNew(String coin);
 
     /** The largest dollar pair of each liquid coin, by coin; stocks and trackers included. */
     Map<String, Instrument> liquid();

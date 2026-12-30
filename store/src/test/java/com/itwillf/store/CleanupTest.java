@@ -151,7 +151,8 @@ class CleanupTest {
         return new TrackedEvent(
                 EventSamples.pump(new UUID(0, number), String.valueOf(number), Level.MOVE, phase, at, at),
                 new EventMemory("ABCUSDT", Map.of("ABCUSDT", 1.0), 1.2, 0, 1_000, 2_000,
-                        EventMemory.NOT_INTERRUPTED, Map.of(), 1, 2, EventMemory.NOT_PAST_START, null, null, false));
+                        EventMemory.NOT_INTERRUPTED, Map.of(), 1, 2, EventMemory.NOT_PAST_START, null, null, false,
+                        null, null));
     }
 
     @Test

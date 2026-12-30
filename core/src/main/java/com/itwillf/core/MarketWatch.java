@@ -1,9 +1,12 @@
 package com.itwillf.core;
 
+import com.itwillf.core.coin.CoinIdentity;
+import com.itwillf.core.coin.CoinRules;
 import com.itwillf.core.detect.CoinTable;
 import com.itwillf.core.detect.Detection;
 import com.itwillf.core.detect.DetectionSettings;
 import com.itwillf.core.detect.Detector;
+import com.itwillf.core.event.AllPrices;
 import com.itwillf.core.event.EventBook;
 import com.itwillf.core.event.TrackedEvent;
 import com.itwillf.core.market.BarChunk;
@@ -13,6 +16,7 @@ import com.itwillf.core.market.Instrument;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -26,6 +30,7 @@ public final class MarketWatch implements BarSink {
     private static final long SECOND_MS = 1_000;
 
     private final Detector detector;
+    private final AllPrices prices;
     private final EventBook events;
     private final Consumer<TrackedEvent> changed;
     private final Consumer<Detection> detected;
@@ -53,7 +58,10 @@ public final class MarketWatch implements BarSink {
                        Supplier<UUID> ids, Consumer<TrackedEvent> changed,
                        Consumer<Detection> detected) {
         detector = new Detector(settings, coins, null);
-        events = new EventBook(exchange, settings, ids);
+        CoinIdentity identity = new CoinIdentity(List.of(exchange), new CoinRules(Set.of(), Set.of()));
+        prices = new AllPrices(Map.of(exchange, new AllPrices.Source(detector.prices(), coins)),
+                identity);
+        events = new EventBook(settings, identity, Map.of(exchange, coins), ids);
         this.changed = changed;
         this.detected = detected;
     }
@@ -84,7 +92,7 @@ public final class MarketWatch implements BarSink {
         List<Detection> found = detector.closed(second);
         detections += found.size();
         found.forEach(detected);
-        events.second(endMs, found, detector.prices()).forEach(changed);
+        events.second(endMs, found, prices).forEach(changed);
     }
 
     @Override

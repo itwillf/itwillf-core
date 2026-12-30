@@ -31,6 +31,13 @@ public record Detection(Instrument pair, String coin, int windowSeconds, long st
         return Math.max(priceScore, volumeScore) + Math.min(priceScore, volumeScore) / 2;
     }
 
+    /** The same move, with another start price and strength. */
+    public Detection with(double newStartPrice, double newStrength) {
+        return new Detection(pair, coin, windowSeconds, startMs, atMs, newStartPrice, change, price,
+                volume, priceScore, volumeScore, newStrength, multiple, buyShare, dollarPair,
+                listedAtMs);
+    }
+
     /** As if only this share of the change had happened, with the same volume. */
     public Detection withShareOfChange(double share) {
         double before = combined(priceScore, volumeScore);

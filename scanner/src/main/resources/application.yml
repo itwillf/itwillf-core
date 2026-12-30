@@ -63,6 +63,7 @@ itwillf:
     confirm-seconds: 2
     page-bar: 9
     alert-bar: 22
+    second-exchange-bonus: 0.25 # of the weaker strength
     busy-periods:
       alerts: 3
       minutes: 60

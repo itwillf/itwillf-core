@@ -335,7 +335,8 @@ class EventStoreTest {
         var full = new EventMemory("\u5e01\u5b89USDT",
                 Map.of("\u5e01\u5b89USDT", 1.234e-9, "\u5e01\u5b89BTC", 0.1 + 0.2),
                 1.5e-9, 12_345_678.9, 1_000, 2_000, 3_000, Map.of("BTC", 100_000.5, "\u00c9TH", 4_000.0),
-                7.5, 9.25, 4_000, new Extreme(1.5e-9, 5_000, false), new Extreme(1.0e-9, 6_000, true), true);
+                7.5, 9.25, 4_000, new Extreme(1.5e-9, 5_000, false), new Extreme(1.0e-9, 6_000, true), true,
+                "bybit", "\u5e01\u5b89");
         var byPrice = memory("ABCUSDT");
 
         var published = publisher.publishTracked(List.of(
@@ -522,7 +523,8 @@ class EventStoreTest {
 
     private static EventMemory memory(String lead) {
         return new EventMemory(lead, Map.of(lead, 1.0), 1.2, 0, 1_000, 2_000,
-                EventMemory.NOT_INTERRUPTED, Map.of(), 1, 2, EventMemory.NOT_PAST_START, null, null, false);
+                EventMemory.NOT_INTERRUPTED, Map.of(), 1, 2, EventMemory.NOT_PAST_START, null, null, false,
+                null, null);
     }
 
     private static List<String> warningsWhile(Runnable work) {
