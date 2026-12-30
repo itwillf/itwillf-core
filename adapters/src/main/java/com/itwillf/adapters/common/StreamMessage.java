@@ -11,7 +11,7 @@ public sealed interface StreamMessage {
 
     /** The answer to a request we sent, such as a subscription. */
     record Reply(long id, boolean ok) implements StreamMessage {
-        /** The id of an error that does not say which request it is about. */
+        /** The id of an answer that does not say which request it is about. */
         public static final long NO_ID = -1;
     }
 

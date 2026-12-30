@@ -1,5 +1,6 @@
 package com.itwillf.adapters.common;
 
+import com.itwillf.core.market.SecondBars;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -34,7 +35,9 @@ final class RecentIds {
      * overlap means that the present one has caught up with the one before. A new trade that is
      * older does not: the one before may have missed it.
      */
-    void add(long id, long timeMs, boolean overlapping) {
+    void add(long id, long tradeMs, long receivedMs, boolean overlapping) {
+        // A time far ahead is not believable, and would keep the ids until then.
+        long timeMs = Math.min(tradeMs, receivedMs + SecondBars.MAX_AHEAD_MS);
         if (count < REMEMBERED) {
             ids[count++] = id;
         } else {

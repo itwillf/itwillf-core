@@ -348,7 +348,7 @@ final class StreamSlot implements StreamSocket.Owner {
             return false;
         }
         if (pair.recent != null) {
-            pair.recent.add(trade.id(), trade.timeMs(), next != null);
+            pair.recent.add(trade.id(), trade.timeMs(), receivedMs, next != null);
         } else if (pair.counting && trade.id() - 1 > pair.lastId) {
             // A time far ahead is not believable, and would leave the pair unknown until then.
             long tradeMs = Math.min(trade.timeMs(), receivedMs + SecondBars.MAX_AHEAD_MS);

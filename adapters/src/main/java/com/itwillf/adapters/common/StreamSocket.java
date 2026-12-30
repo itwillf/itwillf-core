@@ -42,12 +42,15 @@ final class StreamSocket implements WebSocket.Listener {
      * receive buffer. If it filled up, the exchange would have to wait and we would fall behind.
      */
     private static final int COLLECTED = 100;
+    /** A longer text counts as several messages: it may hold a thousand trades. */
+    private static final int MESSAGE_CHARS = 230;
     /** A message that took longer than this to come was not there yet when it was asked for. */
     private static final long NOTICEABLE_NANOS = 20_000;
     /**
      * Where {@link #emptiness} means that we have caught up. The JDK hands over a long backlog
      * in pieces of 16 KB, about 70 trades, and there is a wait before each piece. So one wait does
-     * not count, but two do that are up to four messages apart.
+     * not count, but two do that are up to four messages apart. A piece of a longer message makes
+     * up for the wait before it by its size.
      */
     private static final int EMPTY = 8;
     private static final int WAITED = 6;
@@ -165,7 +168,7 @@ final class StreamSocket implements WebSocket.Listener {
     private Long probeSentAt;
 
     // Only used by the callbacks, which come one at a time.
-    /** Messages since the last pause began, and when that was. */
+    /** Messages since the last pause began, long ones counted by their size, and when that was. */
     private int messages;
     private long pausedAtNanos = System.nanoTime();
     private long arrivedNanos;
@@ -433,7 +436,7 @@ final class StreamSocket implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onText(WebSocket from, CharSequence data, boolean last) {
-        arrived();
+        arrived(Math.max(1, data.length() / MESSAGE_CHARS));
         if (!last) {
             parts.append(data);
             askForNext(from);
@@ -565,18 +568,22 @@ final class StreamSocket implements WebSocket.Listener {
         askForNext(from);
     }
 
-    /** To be called first for every message. */
     private void arrived() {
+        arrived(1);
+    }
+
+    /** To be called first for every message, or part of one. {@code size} is how many it counts as. */
+    private void arrived(int size) {
         arrivedNanos = System.nanoTime();
-        messages++;
+        messages += size;
         if (paused) {
             paused = false;
             emptiness = 0;
         } else if (arrivedNanos - askedNanos > Math.max(NOTICEABLE_NANOS, 2 * workNanos)) {
             // Compared with the work, because everything takes longer on a slow machine.
-            emptiness += WAITED;
-        } else if (emptiness > 0) {
-            emptiness--;
+            emptiness = Math.max(0, emptiness + WAITED - (size - 1));
+        } else {
+            emptiness = Math.max(0, emptiness - size);
         }
     }
 

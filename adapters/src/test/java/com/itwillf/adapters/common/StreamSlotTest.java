@@ -355,6 +355,51 @@ class StreamSlotTest {
         assertEquals(1, coveredTimes(B));
     }
 
+    /** Two unreadable messages in a row: the pair is not covered again until it has recovered. */
+    private void makeAWaitForItsRecovery() {
+        server.sendToAll("unreadable " + A);
+        server.sendToAll("unreadable " + A);
+        listener.await("second gap", () -> gaps().size() == 2);
+        assertEquals(2, coveredTimes(A));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aConnectionChangeCoversAPairThatWaitsForItsRecovery(boolean orderly) {
+        watch();
+        makeAWaitForItsRecovery();
+
+        if (orderly) {
+            server.announceShutdown();
+        } else {
+            server.cutConnections();
+        }
+        listener.awaitCovered(A, 3);
+        sleep(1_500); // The time for the recovery comes and goes.
+        trade(90);
+        listener.awaitTrade(A, 90);
+
+        assertEquals(2, server.connections());
+        assertEquals(3, coveredTimes(A));
+        assertEquals(orderly ? 1 : 2, coveredTimes(B));
+        // A was in a gap already, so only a lost connection is one, and only for B.
+        assertEquals(orderly ? List.of() : List.of(Set.of(B)),
+                gaps().stream().skip(2).map(Gap::symbols).toList());
+    }
+
+    @Test
+    void closingWhileAPairWaitsForItsRecoveryStopsEverything() {
+        watch();
+        makeAWaitForItsRecovery();
+
+        adapter.close();
+        int calls = listener.calls(RecordingListener.Call.class).size();
+        sleep(1_500);
+
+        assertEquals(calls, listener.calls(RecordingListener.Call.class).size());
+        assertEquals(0, adapter.waitingTimers());
+    }
+
     /** The old connection dies, and has shown before that it had all until the new one was ready. */
     @ParameterizedTest
     @ValueSource(strings = {A, ""})

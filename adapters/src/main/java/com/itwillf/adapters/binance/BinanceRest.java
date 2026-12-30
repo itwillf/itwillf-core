@@ -1,19 +1,16 @@
 package com.itwillf.adapters.binance;
 
 import com.itwillf.adapters.common.MarketRest;
-import com.itwillf.adapters.common.RateLimitedException;
 import com.itwillf.adapters.common.RequestBudget;
+import com.itwillf.adapters.common.RestClient;
 import com.itwillf.core.market.Bar;
 import com.itwillf.core.market.Candles;
 import com.itwillf.core.market.Instrument;
 import java.io.IOException;
-import java.io.InputStream;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -21,19 +18,13 @@ import java.util.List;
 import java.util.OptionalLong;
 import java.util.SortedMap;
 import java.util.TreeMap;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
-import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
-import tools.jackson.core.ObjectReadContext;
-import tools.jackson.core.json.JsonFactory;
 
 /** The Binance REST API. Thread-safe. All requests share one {@link RequestBudget}. */
 final class BinanceRest implements MarketRest {
 
     private static final System.Logger LOG = System.getLogger(BinanceRest.class.getName());
-    private static final JsonFactory JSON = new JsonFactory();
     private static final Duration DEFAULT_RETRY_AFTER = Duration.ofSeconds(60);
     /** Binance's longest ban. */
     private static final Duration LONGEST_RETRY_AFTER = Duration.ofDays(3);
@@ -43,26 +34,21 @@ final class BinanceRest implements MarketRest {
     private static final int CANDLES_WEIGHT = 2;
     private static final long MINUTE_MS = 60_000;
 
-    private final URI rest;
-    private final Duration requestTimeout;
-    private final HttpClient client;
-    private final RequestBudget budget;
+    private final RestClient client;
 
     BinanceRest(URI rest, int weightPerMinute) {
         this(rest, weightPerMinute, CONNECT_TIMEOUT, REQUEST_TIMEOUT);
     }
 
     BinanceRest(URI rest, int weightPerMinute, Duration connectTimeout, Duration requestTimeout) {
-        this.rest = rest;
-        this.requestTimeout = requestTimeout;
-        this.client = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
-        this.budget = new RequestBudget(weightPerMinute, System::nanoTime);
+        client = new RestClient("Binance", rest, new RequestBudget(weightPerMinute, System::nanoTime),
+                BinanceRest::retryAfter, connectTimeout, requestTimeout);
     }
 
     @Override
     public List<Instrument> instruments() throws IOException, InterruptedException {
-        return get("/api/v3/exchangeInfo?symbolStatus=TRADING&showPermissionSets=false", PAIR_LIST_WEIGHT,
-                "pair list", BinanceRest::readPairList);
+        return client.get("/api/v3/exchangeInfo?symbolStatus=TRADING&showPermissionSets=false", PAIR_LIST_WEIGHT,
+                "pair list", (parser, headers) -> readPairList(parser));
     }
 
     @Override
@@ -70,16 +56,16 @@ final class BinanceRest implements MarketRest {
         SortedMap<Long, Bar> minutes = new TreeMap<>();
         if (toMs > fromMs) {
             // Binance includes endTime.
-            minutes = get(klines(pair) + "&startTime=" + fromMs + "&endTime=" + (toMs - 1) + "&limit=1000",
-                    CANDLES_WEIGHT, "candles", BinanceRest::readCandles);
+            minutes = client.get(klines(pair) + "&startTime=" + fromMs + "&endTime=" + (toMs - 1) + "&limit=1000",
+                    CANDLES_WEIGHT, "candles", (parser, headers) -> readCandles(parser));
         }
         return new Candles(pair, minutes);
     }
 
     @Override
     public OptionalLong firstTradedMs(Instrument pair) throws IOException, InterruptedException {
-        SortedMap<Long, Bar> first = get(klines(pair) + "&startTime=0&limit=1", CANDLES_WEIGHT, "candles",
-                BinanceRest::readCandles);
+        SortedMap<Long, Bar> first = client.get(klines(pair) + "&startTime=0&limit=1", CANDLES_WEIGHT, "candles",
+                (parser, headers) -> readCandles(parser));
         return first.isEmpty() ? OptionalLong.empty() : OptionalLong.of(first.firstKey());
     }
 
@@ -88,62 +74,16 @@ final class BinanceRest implements MarketRest {
                 + "&interval=1m";
     }
 
-    private interface Body<T> {
-        T read(JsonParser parser) throws IOException;
-    }
-
-    /** Waits for the weight, sends the request and reads the answer. */
-    private <T> T get(String path, int weight, String what, Body<T> reader)
-            throws IOException, InterruptedException {
-        budget.take(weight);
-        HttpRequest request = HttpRequest.newBuilder(rest.resolve(path)).timeout(requestTimeout).build();
-        HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-        try (InputStream body = response.body()) {
-            int status = response.statusCode();
-            if (status == 429 || status == 418) {
-                Duration retryAfter = retryAfter(response);
-                budget.blockedFor(retryAfter);
-                throw new RateLimitedException("Binance", status, retryAfter);
-            }
-            if (status != 200) {
-                throw new IOException("Binance " + what + ": status " + status);
-            }
-            // The request timeout ends with the headers, so a stalled body needs its own.
-            CompletableFuture<Void> deadline = CompletableFuture.runAsync(() -> close(body),
-                    CompletableFuture.delayedExecutor(requestTimeout.toMillis(), TimeUnit.MILLISECONDS));
-            try (JsonParser parser = JSON.createParser(ObjectReadContext.empty(), body)) {
-                return reader.read(parser);
-            } catch (JacksonException e) {
-                // Jackson wraps what the stream throws, including an interrupted read.
-                for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
-                    if (cause instanceof InterruptedException interrupted) {
-                        throw interrupted;
-                    }
-                }
-                throw new IOException("Binance " + what + " could not be read", e);
-            } finally {
-                deadline.cancel(false);
-            }
-        }
-    }
-
-    /** Breaks off the requests that are still running, and the waits for weight. */
     @Override
     public void close() {
-        budget.close();
-        client.shutdownNow();
+        client.close();
     }
 
-    private static void close(InputStream body) {
-        try {
-            body.close();
-        } catch (IOException e) {
-            LOG.log(System.Logger.Level.WARNING, "Could not abandon a stalled answer", e);
+    private static Duration retryAfter(int status, HttpHeaders headers) {
+        if (status != 429 && status != 418) {
+            return null;
         }
-    }
-
-    private static Duration retryAfter(HttpResponse<?> response) {
-        String seconds = response.headers().firstValue("Retry-After").orElse("");
+        String seconds = headers.firstValue("Retry-After").orElse("");
         if (!seconds.matches("[0-9]+")) {
             return DEFAULT_RETRY_AFTER;
         }
