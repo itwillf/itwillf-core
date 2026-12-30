@@ -3,16 +3,22 @@ package com.itwillf.scanner.detect;
 import static java.util.Objects.requireNonNull;
 
 import com.itwillf.core.MarketWatch;
-import com.itwillf.core.event.TrackedEvent;
 import com.itwillf.core.market.BarChunk;
 import com.itwillf.core.market.BarSink;
 import com.itwillf.core.market.ClosedSecond;
 import com.itwillf.core.market.Instrument;
-import java.util.List;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * The {@link MarketWatch} of the market loop, and what other threads may know of it. Everything
@@ -20,14 +26,25 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class LiveWatch implements BarSink, WarmUp.Target {
 
+    private static final Logger log = LoggerFactory.getLogger(LiveWatch.class);
+
+    private static final long SECOND_MS = 1_000;
+
+    /** As of the newest second of any exchange. {@code byExchange} has every exchange, in order. */
+    record State(int openEvents, Map<String, Feed> byExchange) {
+
+        /** Whether any exchange is. */
+        boolean isWarm() {
+            return byExchange.values().stream().anyMatch(Feed::warm);
+        }
+    }
+
     /**
-     * As of the newest second.
-     *
      * @param warm         whether the warm-up is over and a second has been evaluated since
-     * @param lastSecondMs its end; 0 before any
+     * @param lastSecondMs the end of its newest second; 0 before any
      * @param knownShare   of the ready pairs, as {@link MarketWatch.Feed} explains
      */
-    record State(boolean warm, int openEvents, long lastSecondMs, double knownShare) {
+    record Feed(boolean warm, long lastSecondMs, double knownShare) {
     }
 
     /**
@@ -41,8 +58,14 @@ public final class LiveWatch implements BarSink, WarmUp.Target {
     private final MarketWatch watch;
     private final AtomicInteger detections = new AtomicInteger();
     private final AtomicLong longestNanos = new AtomicLong();
-    private volatile State state = new State(false, 0, 0, 0);
-    private boolean started;
+    private volatile State state = new State(0, Map.of());
+
+    // Used by the loop's thread only.
+    private final Set<String> started = new HashSet<>();
+    /** By exchange, what was logged last. */
+    private final Map<String, Set<String>> sharedTickers = new HashMap<>();
+    /** The end of the newest second of any exchange. */
+    private long newestMs;
 
     public LiveWatch(MarketWatch watch) {
         this.watch = requireNonNull(watch, "watch");
@@ -52,14 +75,32 @@ public final class LiveWatch implements BarSink, WarmUp.Target {
     public void closed(ClosedSecond second) {
         long startedAt = System.nanoTime();
         watch.sink(second.exchange()).closed(second);
-        if (second.startMs() >= state.lastSecondMs()) {
-            // Once a second, because it looks at every pair.
-            MarketWatch.State now = watch.state();
-            detections.addAndGet(now.detections());
-            MarketWatch.Feed feed = now.byExchange().get(second.exchange());
-            state = new State(started, now.openEvents(), feed.lastSecondMs(), feed.knownShare());
+        if (second.startMs() >= newestMs) {
+            // Once a second in all, because it looks at every pair of every exchange.
+            newestMs = second.startMs() + SECOND_MS;
+            look();
         }
         longestNanos.accumulateAndGet(System.nanoTime() - startedAt, Math::max);
+    }
+
+    private void look() {
+        MarketWatch.State now = watch.state();
+        detections.addAndGet(now.detections());
+        Map<String, Feed> feeds = new LinkedHashMap<>();
+        now.byExchange().forEach((exchange, feed) -> {
+            feeds.put(exchange, new Feed(started.contains(exchange), feed.lastSecondMs(), feed.knownShare()));
+            logSharedTickers(exchange, feed.sharedTickers());
+        });
+        state = new State(now.openEvents(), Collections.unmodifiableMap(feeds));
+    }
+
+    /** Only when they change. */
+    private void logSharedTickers(String exchange, Set<String> tickers) {
+        if (!tickers.equals(sharedTickers.getOrDefault(exchange, Set.of())) && !tickers.isEmpty()) {
+            log.warn("Several coins on {} have the same ticker, and coins.yml does not tell them apart: {}",
+                    exchange, tickers.stream().sorted().map(Failures::printable).collect(Collectors.joining(" ")));
+        }
+        sharedTickers.put(exchange, tickers);
     }
 
     @Override
@@ -73,12 +114,14 @@ public final class LiveWatch implements BarSink, WarmUp.Target {
     }
 
     @Override
-    public void start(List<TrackedEvent> resumed, Map<Instrument, OptionalLong> pairs) {
+    public void start(String exchange, Resumed resumed, Map<Instrument, OptionalLong> pairs) {
         try {
-            watch.resume(resumed, List.of());
+            if (started.isEmpty()) {
+                watch.resume(resumed.events(), resumed.links());
+            }
         } finally {
             // First, because the heartbeat should tell of a detection that fails.
-            started = true;
+            started.add(exchange);
             ready(pairs);
         }
     }

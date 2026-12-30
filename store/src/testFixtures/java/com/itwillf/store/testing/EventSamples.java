@@ -25,6 +25,16 @@ public final class EventSamples {
                 over ? updatedAt : null, over ? EndReason.QUIET : null);
     }
 
+    /** The same event with the venues of this exchange only. */
+    public static Event only(String exchange, Event e) {
+        return new Event(e.id(), e.revision(), e.coin(), e.level(), e.phase(), e.direction(), e.headline(),
+                e.startedAt(), e.detectedAt(), e.alertedAt(), e.updatedAt(), e.endedAt(), e.endReason(),
+                e.startPrice(), e.price(), e.priceChangePct(), e.peakPriceChangePct(), e.volumeMultiple(),
+                e.windowSeconds(), e.buySharePct(), e.strength(),
+                e.venues().stream().filter(venue -> venue.exchange().equals(exchange)).toList(),
+                e.market(), e.chartUrl(), e.listedAt(), e.dataInterrupted());
+    }
+
     /** An event closed because it was merged into another one. */
     public static Event merged(UUID id, String coin, Instant startedAt, Instant endedAt) {
         return sample(id, coin, Level.MOVE, Phase.OVER, startedAt, endedAt, endedAt, EndReason.MERGED);

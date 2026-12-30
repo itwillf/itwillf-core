@@ -92,6 +92,25 @@ class HistoryWriterTest {
         assertTrue(output.getAll().contains("Dropping " + block(0)), output.getAll());
     }
 
+    /** A second exchange must not halve the outage that the first one gets over. */
+    @Test
+    void keepsAnHourOfEachExchange() {
+        down = true;
+        try (var writer = new HistoryWriter(new BarStore(switchable()), RETRY_DELAY)) {
+            IntStream.range(0, 61).forEach(minute -> {
+                writer.add(block(minute));
+                writer.add(new BarChunk("bybit", 10, block(minute).startMs(), Map.of(
+                        new Instrument("bybit", "BTCUSDT", "BTC", "USDT"),
+                        new Bar[] {Bar.NONE, Bar.NONE, Bar.NONE, Bar.NONE, Bar.NONE, Bar.NONE})));
+            });
+            assertEquals(120, writer.waiting());
+            down = false;
+            FakeBinance.await("120 blocks", () -> writer.waiting() == 0);
+        }
+        assertEquals(60, stored().size());
+        assertEquals(60, store.read("bybit", 10, START, START.plusSeconds(7_200)).size());
+    }
+
     @Test
     void aDamagedBlockDoesNotHoldUpTheOthers(CapturedOutput output) throws SQLException {
         store.put(block(0));

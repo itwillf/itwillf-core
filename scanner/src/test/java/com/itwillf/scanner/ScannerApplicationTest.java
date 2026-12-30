@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.adapters.testing.FakeBinance;
-import com.itwillf.core.market.ExchangeAdapter;
 import com.itwillf.store.testing.TestDatabase;
 import java.io.IOException;
 import java.net.URI;
@@ -30,7 +29,7 @@ class ScannerApplicationTest {
     void startsHealthyWithoutADatabase(CapturedOutput output) throws Exception {
         try (var app = start("")) {
             assertHealthy(app);
-            assertTrue(app.getBeansOfType(ExchangeAdapter.class).isEmpty());
+            assertFalse(app.containsBean("adapters"));
             assertTrue(app.getBeansOfType(DataSource.class).isEmpty());
             assertFalse(app.containsBean("marketLoop"));
             assertTrue(output.getAll().contains("No DATABASE_URL"));
@@ -38,9 +37,10 @@ class ScannerApplicationTest {
     }
 
     @Test
-    void isHealthyWhileBinanceIsDown(CapturedOutput output) throws Exception {
+    void isHealthyWhileTheExchangesAreDown(CapturedOutput output) throws Exception {
         try (var app = start(TestDatabase.freshUrl())) {
             FakeBinance.await("failure", () -> output.getAll().contains("Could not read the Binance pair list"));
+            FakeBinance.await("failure", () -> output.getAll().contains("Could not read the Bybit pair list"));
             assertHealthy(app);
         }
     }
@@ -57,7 +57,7 @@ class ScannerApplicationTest {
     @Test
     void closesInTheOrderOfTheData() {
         try (var app = start("postgresql://me:s3cret@localhost:1/db")) {
-            var order = List.of("binanceAdapter", "marketLoop", "warmUp", "eventPublisher", "historyWriter");
+            var order = List.of("adapters", "marketLoop", "warmUps", "eventPublisher", "historyWriter");
             for (int i = 1; i < order.size(); i++) {
                 List<String> closedBefore = List.of(app.getBeanFactory().getDependentBeans(order.get(i)));
                 assertTrue(closedBefore.contains(order.get(i - 1)), order.get(i) + ": " + closedBefore);
@@ -70,7 +70,9 @@ class ScannerApplicationTest {
         return new SpringApplicationBuilder(ScannerApplication.class).run("--server.port=0",
                 "--itwillf.database-url=" + databaseUrl,
                 "--itwillf.binance.rest-url=http://localhost:1",
-                "--itwillf.binance.stream-url=ws://localhost:1");
+                "--itwillf.binance.stream-url=ws://localhost:1",
+                "--itwillf.bybit.rest-url=http://localhost:1",
+                "--itwillf.bybit.stream-url=ws://localhost:1");
     }
 
     private static void assertHealthy(ApplicationContext app) throws IOException, InterruptedException {

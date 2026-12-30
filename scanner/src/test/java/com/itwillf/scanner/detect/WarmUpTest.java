@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.adapters.testing.FakeBinance;
-import com.itwillf.core.event.TrackedEvent;
 import com.itwillf.core.market.Bar;
 import com.itwillf.core.market.BarChunk;
 import com.itwillf.core.market.Candles;
@@ -18,9 +17,11 @@ import com.itwillf.core.market.Instrument;
 import com.itwillf.core.market.MarketListener;
 import com.itwillf.store.BarStore;
 import com.itwillf.store.Database;
+import com.itwillf.store.StoreException;
 import com.itwillf.store.testing.TestDatabase;
 import com.zaxxer.hikari.HikariDataSource;
 import java.io.IOException;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -69,7 +70,7 @@ class WarmUpTest {
     private final Target target = new Target();
     private final Coverage coverage = new Coverage();
     private final ExecutorService loop = Executors.newSingleThreadExecutor();
-    private final List<TrackedEvent> resumable = List.of();
+    private final AtomicInteger failingTakeovers = new AtomicInteger();
     private WarmUp warmUp;
 
     @BeforeEach
@@ -89,10 +90,14 @@ class WarmUpTest {
     }
 
     private WarmUp warmUp(Duration connectionPatience, Clock clock) {
-        return new WarmUp("binance", store, target, () -> {
+        var alone = new SharedStart(Set.of("binance"), Duration.ofSeconds(30), () -> {
             target.calls.add("takeover");
-            return resumable;
-        }, clock, new WarmUp.Timing(
+            if (failingTakeovers.getAndDecrement() > 0) {
+                throw new StoreException(new SQLException("made up by the test", "08006"));
+            }
+            return Resumed.NOTHING;
+        });
+        return new WarmUp("binance", store, target, alone, clock, new WarmUp.Timing(
                 Duration.ofMillis(50), Duration.ofMillis(200), connectionPatience, Duration.ofMillis(10)));
     }
 
@@ -324,6 +329,34 @@ class WarmUpTest {
     }
 
     @Test
+    void takesOverAgainAfterAFailure() {
+        failingTakeovers.set(2);
+        exchange.since(BTC, 0);
+        start();
+        deliver(0, BTC);
+
+        awaitReady(BTC);
+        assertEquals(List.of("takeover", "takeover", "takeover", "start"), target.calls);
+    }
+
+    @Test
+    void closesAtOnceWhileItWaitsForAnotherExchange() throws InterruptedException {
+        var both = new SharedStart(Set.of("binance", "bybit"), Duration.ofSeconds(60), () -> Resumed.NOTHING);
+        warmUp = new WarmUp("binance", store, target, both, Clock.fixed(Instant.ofEpochMilli(NOW), ZoneOffset.UTC),
+                new WarmUp.Timing(Duration.ofMillis(50), Duration.ofMillis(200), Duration.ofSeconds(30),
+                        Duration.ofMillis(10)));
+        exchange.since(BTC, 0);
+        start();
+        deliver(0, BTC);
+        Thread.sleep(500);
+        long startedAt = System.nanoTime();
+        warmUp.close();
+
+        assertTrue(System.nanoTime() - startedAt < 900_000_000L);
+        assertEquals(List.of(), target.calls);
+    }
+
+    @Test
     void waitsForEveryConnection() throws InterruptedException {
         exchange.since(BTC, 0);
         exchange.since(ETH, 0);
@@ -543,7 +576,8 @@ class WarmUpTest {
         }
 
         @Override
-        public void start(List<TrackedEvent> resumed, Map<Instrument, OptionalLong> pairs) {
+        public void start(String exchange, Resumed resumed, Map<Instrument, OptionalLong> pairs) {
+            assertEquals("binance", exchange);
             assertNotNull(resumed);
             calls.add("start");
             onStart.run();

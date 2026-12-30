@@ -21,9 +21,17 @@ logging:
 # Without DATABASE_URL the scanner runs, but collects nothing.
 itwillf:
   database-url: ${DATABASE_URL:}
+  # What to watch, for example ITWILLF_EXCHANGES=binance to switch Bybit off. Its open events end then.
+  exchanges: ${ITWILLF_EXCHANGES:binance,bybit}
+  # How long the first exchange that is prepared waits for the others after a start. Then it begins
+  # without them.
+  start-patience: 60s
   binance:
     rest-url: https://api.binance.com
     stream-url: wss://stream.binance.com:443
+  bybit:
+    rest-url: https://api.bybit.com
+    stream-url: wss://stream.bybit.com:443
   # Every number of the detection, chosen by replay (docs/tuning) and to be tuned further; core's
   # DetectionSettings explains them. A missing or unknown key fails the start. One number can be
   # replaced on the command line:
