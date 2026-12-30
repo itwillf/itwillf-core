@@ -23,8 +23,9 @@ final class TradingFloor {
     static final Instrument ETH = pair("ETH", "USDT");
     static final Instrument COIN = coin(7);
     static final CoinTable COINS = new CoinTable(Set.of("USDT", "USDC"), Set.of("EUR"),
-            Set.of("S1B", "S2B", "S3B", "S4B", "S5B", "S6B", "S7B", "S8B"),
-            Map.of("WBTC", new Tracker("BTC", 1), "S1X", new Tracker("S1B", 3)));
+            Set.of("S1B", "S2B", "S3B", "S4B", "S5B", "S6B", "S7B", "S8B", "S9B", "S10B"),
+            Map.of("WBTC", new Tracker("BTC", 1), "S1X", new Tracker("S1B", 3)),
+            Map.of());
     /** Dollars in a usual second. */
     static final double VOLUME = 600;
 
@@ -46,7 +47,12 @@ final class TradingFloor {
     }
 
     TradingFloor(DetectionSettings settings) {
-        detector = new Detector(settings, COINS);
+        this(settings, null);
+    }
+
+    /** @param stocksFrom of another exchange; or null */
+    TradingFloor(DetectionSettings settings, Detector stocksFrom) {
+        detector = new Detector(settings, COINS, stocksFrom);
         trading.add(BTC, 50_000, 100 * VOLUME).add(ETH, 3_000, 50 * VOLUME);
         for (int i = 1; i <= 60; i++) {
             trading.add(coin(i), i, VOLUME);

@@ -28,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
@@ -106,7 +107,8 @@ public final class ReplayReport {
 
     /** A new detection that reports here. The same input and settings always give the same events. */
     public MarketWatch watch(String exchange, DetectionSettings settings) {
-        return new MarketWatch(exchange, settings, CoinsFile.read(),
+        return new MarketWatch(exchange, settings,
+                CoinsFile.read(Set.of(exchange)).byExchange().get(exchange),
                 () -> new UUID(0, lastId.incrementAndGet()), this::changed, this::detected);
     }
 

@@ -48,7 +48,7 @@ final class TestExchange {
     static final double VOLUME = 600;
 
     private static final CoinTable COINS = new CoinTable(Set.of("USDT"), Set.of(), Set.of(),
-            Map.of("WBTC", new Tracker("BTC", 1)));
+            Map.of("WBTC", new Tracker("BTC", 1)), Map.of());
     private static final int NETWORK_MS = 50;
     /** Shared, because it takes longest to make. */
     private static final List<BarChunk> DAY = day();

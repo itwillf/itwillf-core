@@ -51,7 +51,11 @@ public final class Detector {
     private record Connection(Set<Instrument> set, WatchedPair[] pairs) {
     }
 
-    public Detector(DetectionSettings settings, CoinTable coins) {
+    /**
+     * @param stocksFrom compares stocks with this one's if it has fewer than 5 liquid ones; or null.
+     *                   It has the same windows and runs on the same thread
+     */
+    public Detector(DetectionSettings settings, CoinTable coins, Detector stocksFrom) {
         this.settings = settings;
         this.coins = coins;
         windows = settings.windows().toArray(Window[]::new);
@@ -59,7 +63,10 @@ public final class Detector {
                 .sorted(Comparator.comparingInt((Integer i) -> windows[i].seconds()).reversed())
                 .mapToInt(Integer::intValue).toArray();
         rates = new UsdRates(coins.dollars());
-        market = new Market(windows.length);
+        if (stocksFrom != null && !stocksFrom.settings.windows().equals(settings.windows())) {
+            throw new IllegalArgumentException("the windows of the two detectors differ");
+        }
+        market = new Market(windows.length, stocksFrom == null ? null : stocksFrom.market);
         prices = new DollarPrices(pairs, rates);
         survey = new CoinSurvey(settings, pairs, rates, market, prices);
     }

@@ -20,6 +20,7 @@ import com.itwillf.store.EventStore;
 import com.zaxxer.hikari.HikariDataSource;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -112,7 +113,8 @@ class CollectorConfiguration {
 
         @Bean
         LiveWatch liveWatch(DetectionProperties detection, EventPublisher publisher) {
-            return new LiveWatch(new MarketWatch(BINANCE, detection.settings(), CoinsFile.read(),
+            return new LiveWatch(new MarketWatch(BINANCE, detection.settings(),
+                    CoinsFile.read(Set.of(BINANCE)).byExchange().get(BINANCE),
                     UUID::randomUUID, publisher::changed));
         }
 

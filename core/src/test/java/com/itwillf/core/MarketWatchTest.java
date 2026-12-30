@@ -29,7 +29,7 @@ class MarketWatchTest {
     @Test
     void nothingIsKnownBeforeTheFirstSecond() {
         MarketWatch watch = new MarketWatch("binance", TestSettings.DEFAULT,
-                new CoinTable(Set.of(), Set.of(), Set.of(), Map.of()), UUID::randomUUID, e -> { });
+                new CoinTable(Set.of(), Set.of(), Set.of(), Map.of(), Map.of()), UUID::randomUUID, e -> { });
 
         assertEquals(new State(0, 0, 0, 0), watch.state());
     }

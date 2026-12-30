@@ -52,7 +52,7 @@ public final class MarketWatch implements BarSink {
     public MarketWatch(String exchange, DetectionSettings settings, CoinTable coins,
                        Supplier<UUID> ids, Consumer<TrackedEvent> changed,
                        Consumer<Detection> detected) {
-        detector = new Detector(settings, coins);
+        detector = new Detector(settings, coins, null);
         events = new EventBook(exchange, settings, ids);
         this.changed = changed;
         this.detected = detected;

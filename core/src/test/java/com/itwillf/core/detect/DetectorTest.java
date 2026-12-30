@@ -9,6 +9,7 @@ import static com.itwillf.core.detect.TradingFloor.coin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.core.detect.DetectionSettings.Window;
@@ -276,6 +277,97 @@ class DetectorTest {
 
         IntStream.rangeClosed(1, 8).forEach(i -> trading.move(stock(i), 0.03, 60));
         assertEquals(List.of(), onThePage(floor.run(400)));
+    }
+
+    @Test
+    void stocksOfAnotherExchange() {
+        TradingFloor other = floorWithStocks(10, null);
+        TradingFloor few = floorWithStocks(3, other);
+
+        moveStocks(other, 10);
+        moveStocks(few, 3);
+        assertEquals(List.of(), onThePage(runBoth(other, few, 400)));
+
+        moveStocks(other, 10);
+        moveStocks(few, 3);
+        few.trading.move(stock(3), 0.08, 60);
+        assertEquals(Set.of(stock(3)), pairs(onThePage(runBoth(other, few, 400))));
+
+        // The other one is silent for 5 s, so nobody can tell what stocks do.
+        few.run(5);
+        few.trading.move(stock(3), 0.08, 60);
+        assertEquals(List.of(), few.run(60));
+    }
+
+    /** Its first seconds may come after the others have begun, as after a deploy. */
+    @Test
+    void stocksWaitForTheOtherExchangeToBeReady() {
+        TradingFloor other = new TradingFloor();
+        TradingFloor few = floorWithStocks(3, other);
+
+        moveStocks(few, 3);
+
+        assertEquals(List.of(), few.run(400));
+    }
+
+    @Test
+    void stocksOfAnotherExchangeThatIsAheadAreOfTheSameSecond() {
+        TradingFloor other = floorWithStocks(10, null);
+        TradingFloor few = floorWithStocks(3, other);
+        other.run(20);
+
+        IntStream.rangeClosed(1, 10).forEach(i -> other.trading.move(stock(i), 0.05, 1));
+        other.run(1);
+        few.run(20);
+        IntStream.rangeClosed(1, 3).forEach(i -> few.trading.move(stock(i), 0.05, 1));
+
+        assertEquals(List.of(), onThePage(runBoth(other, few, 400)));
+    }
+
+    @Test
+    void enoughStocksOfItsOwn() {
+        TradingFloor silent = floorWithStocks(10, null);
+        TradingFloor enough = floorWithStocks(5, silent);
+        enough.run(60);
+
+        moveStocks(enough, 5);
+        assertEquals(List.of(), onThePage(enough.run(400)));
+
+        moveStocks(enough, 5);
+        enough.trading.move(stock(3), 0.08, 60);
+        assertEquals(Set.of(stock(3)), pairs(onThePage(enough.run(400))));
+    }
+
+    @Test
+    void theOtherExchangeMustHaveTheSameWindows() {
+        DetectionSettings shorter = DetectorMinimumsTest.with(
+                TestSettings.DEFAULT.windows().getFirst(), 250_000, 25_000, 2);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> new TradingFloor(shorter, floor.detector));
+    }
+
+    /** @param other whose stocks these are compared with if they are too few; or null */
+    private static TradingFloor floorWithStocks(int count, TradingFloor other) {
+        TradingFloor floor = new TradingFloor(TestSettings.DEFAULT,
+                other == null ? null : other.detector);
+        IntStream.rangeClosed(1, count)
+                .forEach(i -> floor.trading.add(stock(i), 100, 5 * VOLUME));
+        return floor.open();
+    }
+
+    private static void moveStocks(TradingFloor floor, int count) {
+        IntStream.rangeClosed(1, count).forEach(i -> floor.trading.move(stock(i), 0.03, 60));
+    }
+
+    /** What the second one finds. */
+    private static List<Detection> runBoth(TradingFloor other, TradingFloor floor, int seconds) {
+        List<Detection> found = new ArrayList<>();
+        for (int i = 0; i < seconds; i++) {
+            other.run(1);
+            found.addAll(floor.run(1));
+        }
+        return found;
     }
 
     /** It belongs to the market until the next survey, and so do its normals. */
