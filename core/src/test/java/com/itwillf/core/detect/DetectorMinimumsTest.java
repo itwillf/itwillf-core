@@ -81,7 +81,7 @@ class DetectorMinimumsTest {
     void volumeFactor() {
         DetectionSettings usual = with(TestSettings.DEFAULT.windows().getFirst(), 250_000, 25_000, 2);
         DetectionSettings doubled = new DetectionSettings(usual.windows(), 250_000, 25_000, 10, 5, 0.6,
-                2, 2, 6, 12, 0.25, usual.busyPeriods());
+                2, 2, 6, 12, 0.5, 0.25, usual.busyPeriods());
         Detection once = run(usual, X, 1_000, 0.011, 10_000, 1).getLast();
         Detection twice = run(doubled, X, 1_000, 0.011, 10_000, 1).getLast();
 
@@ -113,7 +113,7 @@ class DetectorMinimumsTest {
         DetectionSettings d = TestSettings.DEFAULT;
         for (int confirm : new int[] {0, 2, 5}) {
             TradingFloor floor = floor(new DetectionSettings(d.windows(), 250_000, 25_000, 10, 5, 0.6, 1,
-                    confirm, 6, 12, 0.25, d.busyPeriods()), X, 5_000);
+                    confirm, 6, 12, 0.5, 0.25, d.busyPeriods()), X, 5_000);
             floor.script(X, i -> bar(i < 5 ? 1 : 1.05, 5_000));
 
             assertEquals(List.of(), floor.run(5 + confirm));
@@ -175,7 +175,7 @@ class DetectorMinimumsTest {
         DetectionSettings d = TestSettings.DEFAULT;
         return new DetectionSettings(List.of(window), dayVolume, windowVolume, d.minWindowTrades(),
                 d.minVolumeMultiple(), d.volumeFloor(), d.volumeFactor(), confirm, d.pageBar(), d.alertBar(),
-                d.secondExchangeBonus(), d.busyPeriods());
+                d.alertMove(), d.secondExchangeBonus(), d.busyPeriods());
     }
 
     private static boolean anyPrice(List<Detection> detections) {

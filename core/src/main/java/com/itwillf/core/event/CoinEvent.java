@@ -377,6 +377,37 @@ final class CoinEvent {
         }
     }
 
+    /** A move that grows slowly has no strong window, and is an alert once it is large. */
+    void promoteBySize(double alertMove, long nowMs, Prices prices) {
+        if (level == Level.MOVE && isOpen() && !interrupted && lead.phase() != Phase.FADING
+                && isMoveOf(alertMove, nowMs, prices)) {
+            level = Level.ALERT;
+            alertedAt = Instant.ofEpochMilli(nowMs);
+        }
+    }
+
+    /**
+     * In the coin's liquid pair, which need not lead: the lead does not return to it after an
+     * outage. While that pair is silent, or if its start price is unknown, in the lead, if that is
+     * liquid too. An estimate would only repeat what the lead did.
+     */
+    private boolean isMoveOf(double move, long nowMs, Prices prices) {
+        Instrument liquid = prices.liquid().get(key);
+        if (liquid == null || Coins.keyOf(liquid).equals(lead.name())) {
+            return lead.isMoveOf(move);
+        }
+        long heardMs = Coins.lastKnownMs(liquid, nowMs - Coins.HEARD_MS, nowMs, prices);
+        // Kept, because it is soon too long ago to be asked for.
+        Double start = startPrices.computeIfAbsent(Coins.keyOf(liquid), absent -> {
+            double known = knownStartPrice(liquid, prices);
+            return known > 0 ? known : null;
+        });
+        if (heardMs == Coins.UNKNOWN || start == null) {
+            return lead.isMoveOf(move) && coins.isLiquidDollar(lead.pair(), prices);
+        }
+        return lead.isMoveOf(move, start, prices.priceAt(liquid, heardMs));
+    }
+
     void endIfQuiet(long nowMs) {
         if (isOpen() && !interrupted && nowMs - lastDetectionMs >= QUIET_MS) {
             end(EndReason.QUIET, nowMs);
@@ -459,9 +490,34 @@ final class CoinEvent {
         return all;
     }
 
-    /** If unknown, as if the pair had moved as much as the lead. */
+    /**
+     * Not above 0 if nobody knows. An event after a move the other way counts from that one's start,
+     * which was before {@code startMs}.
+     */
+    private double knownStartPrice(Instrument pair, Prices prices) {
+        return afterOpposite ? 0 : prices.priceAt(pair, startMs);
+    }
+
+    /**
+     * If unknown, as if the pair had moved as much as the lead. Both prices are of one second,
+     * because one exchange may run behind the other.
+     */
     private double startPriceOf(Instrument pair, Prices prices) {
-        double estimate = prices.price(pair) * lead.startPrice() / lead.price();
+        double known = knownStartPrice(pair, prices);
+        if (known > 0) {
+            return known;
+        }
+        double price = prices.price(pair);
+        double leadPrice = lead.price();
+        if (lead.pair() != null) {
+            long ms = Coins.lastKnownMs(pair, lead.readMs() - Coins.BEHIND_MS, lead.readMs(), prices);
+            double leadThen = ms == Coins.UNKNOWN ? 0 : prices.priceAt(lead.pair(), ms);
+            if (leadThen > 0) {
+                price = prices.priceAt(pair, ms);
+                leadPrice = leadThen;
+            }
+        }
+        double estimate = price * lead.startPrice() / leadPrice;
         return estimate > 0 ? estimate : lead.startPrice();
     }
 

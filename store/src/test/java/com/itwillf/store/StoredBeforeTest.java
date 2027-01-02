@@ -78,7 +78,7 @@ class StoredBeforeTest {
                 new CoinRules(Set.of(), Set.of()));
         EventBook book = new EventBook(new DetectionSettings(
                 List.of(new Window(10, 0.01, 0.004, 0.0015, 0.0015, 0.8)), 250_000, 25_000, 10, 5,
-                0.6, 1, 2, 6, 12, 0.25, new BusyPeriods(3, 60, 0.15, 2)),
+                0.6, 1, 2, 6, 12, 0.5, 0.25, new BusyPeriods(3, 60, 0.15, 2)),
                 identity, Map.of("binance", coins), UUID::randomUUID);
         Event stored = EventJson.readEvent(EVENT.replace("XYZ", base));
         EventMemory memory = EventJson.readMemory(MEMORY.replace("XYZ", base));

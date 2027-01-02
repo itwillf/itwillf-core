@@ -275,7 +275,7 @@ class DetectorTest {
         TradingFloor own = new TradingFloor(new DetectionSettings(windows, usual.minDayVolumeUsd(),
                 usual.minWindowVolumeUsd(), usual.minWindowTrades(), usual.minVolumeMultiple(),
                 usual.volumeFloor(), usual.volumeFactor(), usual.confirmSeconds(), usual.pageBar(),
-                usual.alertBar(), usual.secondExchangeBonus(), usual.busyPeriods()));
+                usual.alertBar(), usual.alertMove(), usual.secondExchangeBonus(), usual.busyPeriods()));
         own.open();
         for (Instrument pair : List.of(BTC, ETH, COIN)) {
             own.trading.move(pair, 0.04, 10);

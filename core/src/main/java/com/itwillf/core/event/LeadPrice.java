@@ -259,6 +259,18 @@ final class LeadPrice {
         return side == Direction.UP ? price > startPrice : price < startPrice;
     }
 
+    /** Whether the price is at least this fraction from the start, in the event's direction. */
+    boolean isMoveOf(double move) {
+        return isMoveOf(move, startPrice, price);
+    }
+
+    /** The same for another pair of the coin, with its own prices. */
+    boolean isMoveOf(double move, double from, double to) {
+        double change = to / from - 1;
+        return direction != Direction.NONE
+                && (direction == Direction.UP ? change : -change) >= move - TINY;
+    }
+
     /** Whether the price is beyond the start, the other way, by at least this fraction. */
     boolean isPastStartBy(double move) {
         return pastStartMs != NEVER && -gain(price, direction) >= move - TINY;

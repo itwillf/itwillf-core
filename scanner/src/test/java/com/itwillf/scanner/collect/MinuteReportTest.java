@@ -32,7 +32,7 @@ class MinuteReportTest {
     private static final Set<String> EXCHANGES = new TreeSet<>(Set.of("binance", "bybit"));
     private static final DetectionSettings SETTINGS = new DetectionSettings(
             List.of(new Window(60, 0.02, 0.008, 0.0035, 0.0035, 1)), 250_000, 25_000, 10, 5, 0.6, 1, 2, 6, 12,
-            0.25, new BusyPeriods(3, 60, 0.15, 2));
+            0.5, 0.25, new BusyPeriods(3, 60, 0.15, 2));
 
     @Test
     void hasALineForEachExchangeAndOneForAll() {

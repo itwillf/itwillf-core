@@ -28,7 +28,7 @@ public final class Detector {
 
     private static final long SECOND_MS = 1_000;
     private static final long MINUTE_MS = 60_000;
-    /** More than a feed may run behind before its connection counts as lost. */
+    /** A pair whose newest second is older is not followed live. */
     private static final long RECENT_MS = 15_000;
     private static final Quote NO_QUOTE = new Quote(Double.NaN, 0);
     private static final Comparator<Detection> STRONGEST_FIRST =

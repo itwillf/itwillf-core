@@ -33,8 +33,6 @@ public final class EventBook {
     /** The older of two events goes on when their coins are joined. */
     private static final Comparator<CoinEvent> OLDEST_FIRST =
             Comparator.comparingLong(CoinEvent::startMs).thenComparingLong(CoinEvent::detectedMs);
-    /** An exchange that was last heard of longer ago may be down, though nobody has noticed. */
-    private static final long HEARD_MS = 15_000;
     private static final long SECOND_MS = 1_000;
 
     private final DetectionSettings settings;
@@ -113,6 +111,7 @@ public final class EventBook {
 
         List<TrackedEvent> changed = new ArrayList<>();
         for (CoinEvent event : events) {
+            promote(event, () -> event.promoteBySize(settings.alertMove(), nowMs, prices));
             event.endIfQuiet(nowMs);
             TrackedEvent report = event.report(nowMs, prices);
             if (report != null) {
@@ -171,7 +170,7 @@ public final class EventBook {
             return false;
         }
         Instrument other = coins.liquidElsewhere(coin, detection.pair().exchange(), prices::canDetect,
-                nowMs - HEARD_MS, nowMs, prices);
+                nowMs - Coins.HEARD_MS, nowMs, prices);
         return other != null && standsStill(other, detection, prices);
     }
 
@@ -180,7 +179,7 @@ public final class EventBook {
      * False if its price at either end of the window is unknown.
      */
     private boolean standsStill(Instrument other, Detection detection, Prices prices) {
-        long endMs = Math.min(detection.atMs(), Coins.lastKnownMs(other, nowMs - HEARD_MS, nowMs, prices));
+        long endMs = Math.min(detection.atMs(), Coins.lastKnownMs(other, nowMs - Coins.HEARD_MS, nowMs, prices));
         double before = prices.priceAt(other, endMs - detection.windowSeconds() * SECOND_MS);
         double change = prices.priceAt(other, endMs) / before - 1;
         return (detection.change() < 0 ? -change : change) < minMove(detection); // Never if it is NaN.
@@ -270,13 +269,16 @@ public final class EventBook {
     }
 
     private void promote(CoinEvent event, Detection detection, Prices prices) {
-        Level before = event.level();
         double bar = alertBar.current(nowMs);
-        if (before == Level.ALERT || detection.strength() < bar
-                || isAlone(detection, event.key(), prices)) {
-            return;
+        if (event.level() != Level.ALERT && detection.strength() >= bar
+                && !isAlone(detection, event.key(), prices)) {
+            promote(event, () -> event.promote(detection, bar, nowMs, prices));
         }
-        event.promote(detection, bar, nowMs, prices);
+    }
+
+    private void promote(CoinEvent event, Runnable rule) {
+        Level before = event.level();
+        rule.run();
         if (event.level() != before) {
             alertBar.add(nowMs);
         }

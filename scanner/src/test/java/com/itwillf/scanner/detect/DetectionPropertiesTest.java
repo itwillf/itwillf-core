@@ -54,6 +54,7 @@ class DetectionPropertiesTest {
     @Test
     void aSettingThatMakesNoSenseFailsTheStart() {
         assertFails("alertBar is below pageBar", "--itwillf.detection.alert-bar=1");
+        assertFails("alertMove", "--itwillf.detection.alert-move=0");
         assertFails("page-bar", "--itwillf.detection.page-bar=high");
     }
 
