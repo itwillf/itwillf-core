@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 class MinuteReportTest {
 
     private static final DetectionSettings SETTINGS = new DetectionSettings(
-            List.of(new Window(60, 0.02, 0.008, 0.0035, 0.0035, 1)), 250_000, 25_000, 10, 5, 0.6, 1, 2, 6, 12,
+            List.of(new Window(60, 0.02, 0.008, 0.0035, 0.0035, 1)), 250_000, 25_000, 10, 5, 0.6, 1, 2, 6, 12, 0.5,
             new BusyPeriods(3, 60, 0.15, 2));
 
     @Test

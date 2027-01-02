@@ -136,7 +136,7 @@ class ReplayReportTest {
         var event = new Event(new UUID(0, id), 0, coin, alerted == null ? Level.MOVE : Level.ALERT,
                 ended == null ? Phase.BUILDING : Phase.OVER, direction, "headline of " + coin,
                 detected.minusSeconds(60), detected, alerted, detected, ended,
-                ended == null ? null : EndReason.QUIET, change, peak, 12.5, window, 70.0, strength,
+                ended == null ? null : EndReason.QUIET, 1.0, 1 + change / 100, change, peak, 12.5, window, 70.0, strength,
                 List.of(new Venue("binance", coin + "USDT", change, 12.5, "https://example.com")),
                 new Market(0.1, 0.3, 0.2), "https://example.com", null, false);
         report.changed(new TrackedEvent(event, new EventMemory(coin + "USDT", Map.of(), 1, 1, 0, 0,

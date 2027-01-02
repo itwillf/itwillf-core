@@ -63,6 +63,7 @@ itwillf:
     confirm-seconds: 2
     page-bar: 9
     alert-bar: 22
+    alert-move: 0.2
     busy-periods:
       alerts: 3
       minutes: 60

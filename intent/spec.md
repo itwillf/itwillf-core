@@ -125,7 +125,7 @@ Sources, checked 2026-12-22: [Binance streams](https://github.com/binance/binanc
 
 Trades are placed in bars by exchange time: open, high, low, close, buy volume, sell volume and trade count. Volumes are kept in the quote currency and converted to USD when they are used.
 
-**Closing a bar.** Each connection tracks its feed delay, the typical gap between exchange time and arrival over the past 10 s. A bar closes 500 ms plus that delay after its second ends, so a feed that lags steadily is late but complete, rather than looking like a quiet market. If trades arriving after the close exceed 1% of a pair's volume in that bar, the bar becomes unknown (see below). If the delay passes 10 s, the whole connection is treated as a gap until it recovers.
+**Closing a bar.** Each connection tracks its feed delay, the typical gap between exchange time and arrival over the past 10 s. A bar closes 500 ms plus that delay after its second ends, or plus the highest delay of the last half second to second of trades if that is more. So a feed that lags, or stalls and catches up, is late but complete, rather than looking like a quiet market. If trades arriving after the close exceed 1% of a pair's volume in that bar, the bar becomes unknown (see below). If the delay passes 45 s, the whole connection is treated as a gap until it recovers. (It was 10 s and the typical delay alone until 2027-01-02. On 31 December 2026 connections to Binance ran up to 40 s behind for minutes at a time, and events were missed.)
 
 A second with no trades on a healthy connection is a real zero. A second inside a gap is **unknown**, and never treated as zero. Windows that include unknown seconds are not evaluated, so after a reconnect the 10 s window returns first and the 5 min window last. If the internal queue overflows, that is recorded as a gap, not silently dropped.
 
@@ -173,8 +173,9 @@ All detections on a coin feed one event. Its strength is the larger of its price
 | Level | Condition | Where | Target volume |
 | --- | --- | --- | --- |
 | `move` | strength ≥ page bar | page | 50–150 a day **(call)** |
-| `alert` | strength ≥ alert bar | page, marked, and Telegram | 5–15 a day |
+| `alert` | strength ≥ alert bar, or a move of 20% | page, marked, and Telegram | 5–15 a day |
 
+- An event whose price is 20% or more from its start is an `alert`, however slowly it got there **(tune)** (decided 2027-01-02). This too needs the coin's liquid dollar pair, if it has one. It counts for the busy periods below, but is never held back by them.
 - A `move` that strengthens is promoted to `alert`. An alert is never demoted.
 - Promotion happens only while the event is building or peaking. A fading move never starts a Telegram alert.
 - If a coin has a liquid dollar pair, a detection only on another pair of that coin can make a `move` but not an `alert`.
@@ -197,7 +198,7 @@ The start is the beginning of the window that first detected the move, and stays
 
 ### 7.5 Event record
 
-`id`, `revision`, `coin`, `level`, `phase`, `direction` (up, down, none), `headline`, `startedAt`, `detectedAt`, `alertedAt`, `updatedAt`, `endedAt`, `endReason`, `priceChangePct`, `peakPriceChangePct`, `volumeMultiple`, `windowSeconds`, `buySharePct`, `strength`, `venues` (exchange, pair, price change, volume multiple, link), `market` (median change, BTC change, ETH change over the event), `chartUrl`, `listedAt` (for new listings), `dataInterrupted`.
+`id`, `revision`, `coin`, `level`, `phase`, `direction` (up, down, none), `headline`, `startedAt`, `detectedAt`, `alertedAt`, `updatedAt`, `endedAt`, `endReason`, `startPrice` and `price` (of the leading pair, in dollars; missing in events stored before 2026-12-30), `priceChangePct`, `peakPriceChangePct`, `volumeMultiple`, `windowSeconds`, `buySharePct`, `strength`, `venues` (exchange, pair, price change, volume multiple, link), `market` (median change, BTC change, ETH change over the event), `chartUrl`, `listedAt` (for new listings), `dataInterrupted`.
 
 Every change writes a new revision. Revisions are one global increasing number, assigned by the single active publisher. Small numeric changes are written at most every 2 seconds per event; phase and level changes are written at once.
 

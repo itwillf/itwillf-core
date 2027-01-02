@@ -176,7 +176,7 @@ class DemoFeed {
         return new Event(
                 row.id(), 0, c.coin(), c.level(), c.phase(), c.direction(), headline(c),
                 row.startedAt(), row.startedAt(), row.alertedAt(), now,
-                c.end() == null ? null : now, c.end(),
+                c.end() == null ? null : now, c.end(), 2.0, 2.0 * (1 + c.pricePct() / 100),
                 c.pricePct(), row.peakPct(), c.volume(), 300, c.buySharePct(), 5.0,
                 venues, new Market(0.1, 0.3, 0.2), venues.getFirst().url(),
                 c.newListing() ? row.startedAt().minus(Duration.ofMinutes(12)) : null,

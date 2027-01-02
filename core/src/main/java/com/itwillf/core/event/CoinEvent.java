@@ -235,6 +235,17 @@ final class CoinEvent {
         }
     }
 
+    /** A move that grows slowly has no strong window, and is an alert once it is large. */
+    void promoteBySize(double alertMove, long nowMs, Prices prices) {
+        Instrument liquid = prices.liquid().get(coin);
+        boolean dollars = liquid == null || liquid.symbol().equals(lead.symbol());
+        if (level == Level.MOVE && isOpen() && dollars && !interrupted
+                && lead.phase() != Phase.FADING && lead.isMoveOf(alertMove)) {
+            level = Level.ALERT;
+            alertedAt = Instant.ofEpochMilli(nowMs);
+        }
+    }
+
     void endIfQuiet(long nowMs) {
         if (isOpen() && !interrupted && nowMs - lastDetectionMs >= QUIET_MS) {
             end(EndReason.QUIET, nowMs);
@@ -354,8 +365,8 @@ final class CoinEvent {
     private Event event(long nowMs, Prices prices) {
         return new Event(id, 0, coin, level, phase(), direction(), headline,
                 Instant.ofEpochMilli(startMs), Instant.ofEpochMilli(detectedMs), alertedAt,
-                Instant.ofEpochMilli(nowMs), endedAt, endReason, lead.changePct(),
-                lead.peakChangePct(), multiple, lead.windowSeconds(), lead.buySharePct(), strength,
+                Instant.ofEpochMilli(nowMs), endedAt, endReason, lead.startPrice(),
+                lead.price(), lead.changePct(), lead.peakChangePct(), multiple, lead.windowSeconds(), lead.buySharePct(), strength,
                 currentVenues(prices), market.changes(prices), chartUrl, listedAt,
                 isInterrupted());
     }

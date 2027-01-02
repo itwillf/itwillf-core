@@ -68,7 +68,8 @@ final class LeadPrice {
         direction = event.direction();
         windowSeconds = event.windowSeconds();
         startPrice = memory.startPrices().get(symbol);
-        price = startPrice * (1 + event.priceChangePct() / 100);
+        price = event.price() != null
+                ? event.price() : startPrice * (1 + event.priceChangePct() / 100);
         readMs = event.updatedAt().toEpochMilli();
         peakPrice = memory.peakPrice();
         peakVolume = memory.peakVolume();
@@ -259,6 +260,11 @@ final class LeadPrice {
     /** Whether the price is on this side of the start. */
     boolean isTowards(Direction side) {
         return side == Direction.UP ? price > startPrice : price < startPrice;
+    }
+
+    /** Whether the price is at least this fraction from the start, in the event's direction. */
+    boolean isMoveOf(double move) {
+        return direction != Direction.NONE && gain(price, direction) >= move - TINY;
     }
 
     /** Whether the price is beyond the start, the other way, by at least this fraction. */
