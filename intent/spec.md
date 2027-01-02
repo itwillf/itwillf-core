@@ -129,7 +129,7 @@ Use about 400 pairs per connection, so one lost connection affects few pairs **(
 - two connections for the same pairs got the same trades in the same order;
 - answers and pongs repeat the `req_id`, and five pings at once were answered in order;
 - a request with one bad topic is refused as a whole, and the others have to be asked for again;
-- a request for a topic that the connection already has gets no answer, and does nothing for the other topics in it either. The scanner never sends one on purpose. If it happens, the missing answer replaces the connection;
+- a request for a topic that the connection already has gets no answer, and does nothing for the other topics in it either. The scanner never sends one on purpose. If it happens, the connection fails for want of an answer and a new one is opened, with a gap for its pairs;
 - candles can be asked for with an end in the future.
 
 **Still not verified:** that a pong comes after the trades sent before it. If it can overtake them, trades lost while one connection replaces another could go unnoticed.

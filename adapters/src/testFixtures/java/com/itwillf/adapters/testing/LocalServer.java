@@ -437,6 +437,11 @@ public abstract class LocalServer implements FakeExchange {
         return connections.get(index).pings.get();
     }
 
+    /** How many requests were refused on a connection. */
+    public final int refusalsOn(int index) {
+        return connections.get(index).refusals.get();
+    }
+
     /** Waits until the adapter has read everything that was sent on a connection before this call. */
     public final void awaitRead(int index) {
         Connection connection = connections.get(index);
@@ -463,6 +468,7 @@ public abstract class LocalServer implements FakeExchange {
         private final Queue<Runnable> waitingAnswers = new ConcurrentLinkedQueue<>();
         private final List<Long> receivedNanos = new CopyOnWriteArrayList<>();
         private final AtomicInteger pings = new AtomicInteger();
+        private final AtomicInteger refusals = new AtomicInteger();
         private final Set<ByteBuffer> pongs = ConcurrentHashMap.newKeySet();
         private volatile Session session;
         private volatile boolean silent;
@@ -530,6 +536,9 @@ public abstract class LocalServer implements FakeExchange {
                         remove(topic);
                     }
                 }
+            }
+            if (refused) {
+                refusals.incrementAndGet();
             }
             String text = answer(asked, !refused);
             waitingAnswers.add(() -> {

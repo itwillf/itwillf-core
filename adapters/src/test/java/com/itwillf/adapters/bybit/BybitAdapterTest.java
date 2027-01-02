@@ -37,9 +37,14 @@ class BybitAdapterTest {
         bybit.close();
     }
 
-    private void start(List<String> symbols) {
-        bybit.list(symbols.stream().map(symbol -> new Instrument("bybit", symbol, symbol.replace("USDT", ""), "USDT"))
+    private void list(String... symbols) {
+        bybit.list(Stream.of(symbols)
+                .map(symbol -> new Instrument("bybit", symbol, symbol.replace("USDT", ""), "USDT"))
                 .toArray(Instrument[]::new));
+    }
+
+    private void start(List<String> symbols) {
+        list(symbols.toArray(String[]::new));
         adapter.start(listener);
     }
 
@@ -79,6 +84,23 @@ class BybitAdapterTest {
 
         bybit.refusePair("P7USDT", false);
         listener.awaitCovered("P7USDT", 1);
+        assertEquals(2, bybit.connections());
+    }
+
+    /** Bybit does not answer a request for a pair that the connection still has. */
+    @Test
+    void aPairThatBybitDidNotLetGoOfIsCoveredOnANewConnection() {
+        watch(A, B);
+        bybit.refusePair(A, true); // So that the request to unsubscribe fails.
+        list(B);
+        FakeBybit.await("refusal", () -> bybit.refusalsOn(0) == 1);
+        bybit.refusePair(A, false);
+
+        list(A, B);
+
+        listener.awaitCovered(A, 2);
+        trade(A, 1);
+        listener.awaitTrade(A, 1);
         assertEquals(2, bybit.connections());
     }
 
