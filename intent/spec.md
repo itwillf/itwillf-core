@@ -123,12 +123,16 @@ Bybit's block trades (`BT` is true) are left out: they are agreed away from the 
 
 Use about 400 pairs per connection, so one lost connection affects few pairs **(call)**. Overlapping connections drop duplicates by trade id. Reconnect with backoff and jitter.
 
-**Not verified against the real Bybit** (2026-12-30), because it refuses the country where the adapter was built. The code is meant to work either way:
+**Seen on the real Bybit** in a recording of one minute, 2 January 2027:
 
-- the form of the trade ids on the stream;
-- whether replies and pongs name the request they answer, and whether a pong comes after the trades sent before it. If it can overtake them, trades lost while one connection replaces another could go unnoticed;
-- what a subscribe request with one bad topic does to the other nine;
-- candles asked for with an end in the future.
+- trade ids are numbers of 19 digits. They rise within a pair, but two pairs can share one sequence;
+- two connections for the same pairs got the same trades in the same order;
+- answers and pongs repeat the `req_id`, and five pings at once were answered in order;
+- a request with one bad topic is refused as a whole, and the others have to be asked for again;
+- a request for a topic that the connection already has gets no answer, and does nothing for the other topics in it either. The scanner never sends one on purpose. If it happens, the missing answer replaces the connection;
+- candles can be asked for with an end in the future.
+
+**Still not verified:** that a pong comes after the trades sent before it. If it can overtake them, trades lost while one connection replaces another could go unnoticed.
 
 Sources, checked 2026-12-22: [Binance streams](https://github.com/binance/binance-spot-api-docs/blob/master/web-socket-streams.md), [Bybit connection](https://bybit-exchange.github.io/docs/v5/ws/connect), [Bybit trades](https://bybit-exchange.github.io/docs/v5/websocket/public/trade), [Bybit symbol types](https://bybit-exchange.github.io/docs/v5/enum). Checked 2026-12-30: [Bybit REST limits](https://bybit-exchange.github.io/docs/v5/rate-limit).
 

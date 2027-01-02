@@ -81,12 +81,26 @@ class BybitProtocolTest {
                 parse("{\"success\":false,\"ret_msg\":\"bad\",\"req_id\":\"7\"}"));
     }
 
+    /** Received on 2 January 2027. */
     @Test
-    void readsThatSomethingIsSubscribedAlready() throws IOException {
-        for (String message : new String[] {"error:Already subscribed,topic:publicTrade.A", "ALREADY SUBSCRIBED"}) {
-            assertEquals(new StreamMessage.Reply(7, false, true), parse("{\"success\":false,\"ret_msg\":\""
-                    + message + "\",\"req_id\":\"7\",\"op\":\"subscribe\"}"));
-        }
+    void readsWhatBybitReallySends() throws IOException {
+        assertEquals(new StreamMessage.Trades(List.of(new Trade("bybit", "ETHUSDT", 1489.56, 0.01871, Side.BUY,
+                        1798906987366L, 2280000001841173389L))),
+                parse("""
+                        {"topic":"publicTrade.ETHUSDT","ts":1798906987367,"type":"snapshot","data":[\
+                        {"i":"2280000001841173389","T":1798906987366,"p":"1489.56","v":"0.01871","S":"Buy",\
+                        "seq":192024863469,"s":"ETHUSDT","BT":false,"RPI":false}]}"""));
+        assertEquals(new StreamMessage.Reply(1, true), parse("""
+                {"success":true,"ret_msg":"subscribe","conn_id":"c-3cszx","req_id":"1","op":"subscribe"}"""));
+        assertEquals(new StreamMessage.Reply(6, true), parse("""
+                {"success":true,"ret_msg":"unsubscribe","conn_id":"c-2ryw1","req_id":"6","op":"unsubscribe"}"""));
+        assertEquals(new StreamMessage.Reply(1, false), parse("""
+                {"success":false,"ret_msg":"Invalid symbol :[publicTrade.NOSUCHPAIRUSDT]",\
+                "conn_id":"c-2ryw1","req_id":"1","op":"subscribe"}"""));
+        assertEquals(new StreamMessage.Reply(1, false), parse("""
+                {"success":false,"ret_msg":"args size >10","conn_id":"c-3d6ch","req_id":"1","op":"subscribe"}"""));
+        assertEquals(new StreamMessage.Pong(10), parse("""
+                {"success":true,"ret_msg":"pong","conn_id":"c-3cszx","req_id":"10","op":"ping"}"""));
     }
 
     @Test

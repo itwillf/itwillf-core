@@ -643,15 +643,12 @@ final class StreamSocket implements WebSocket.Listener {
         if (sent == null) {
             return;
         }
-        // An earlier request was refused, but the exchange kept this pair of it. With several pairs
-        // nobody knows which one is meant.
-        boolean ok = reply.ok() || reply.already() && sent.request.of.size() == 1;
         List<String> symbols = new ArrayList<>();
         for (Subscription subscription : sent.request.of) {
             // The pair may have been unsubscribed since.
             if (subscriptions.get(subscription.symbol) == subscription) {
                 symbols.add(subscription.symbol);
-                if (ok) {
+                if (reply.ok()) {
                     subscription.accepted = true;
                     subscription.acceptedMs = receivedMs;
                     subscription.acceptedNanos = receivedNanos;
@@ -660,6 +657,6 @@ final class StreamSocket implements WebSocket.Listener {
                 }
             }
         }
-        owner.answered(this, symbols, ok);
+        owner.answered(this, symbols, reply.ok());
     }
 }

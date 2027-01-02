@@ -31,7 +31,7 @@ public final class FakeBybit extends LocalServer {
     private static final JsonFactory JSON = new JsonFactory();
     private static final int MOST_TOPICS = 10;
 
-    private volatile boolean repeatingIds;
+    private volatile boolean repeatingIds = true;
 
     /** On a free port that only this machine can reach. */
     public FakeBybit() {
@@ -64,7 +64,7 @@ public final class FakeBybit extends LocalServer {
         return new BybitAdapter(settings());
     }
 
-    /** Whether answers say which request or ping they are about. Bybit's examples show none that do. */
+    /** Whether answers say which request or ping they are about. The real ones do, those in Bybit's examples do not. */
     public void repeatIds(boolean repeat) {
         repeatingIds = repeat;
     }
@@ -227,20 +227,22 @@ public final class FakeBybit extends LocalServer {
         return asked.topics().size() > MOST_TOPICS;
     }
 
+    /** Seen on 2 January 2027. */
+    @Override
+    protected boolean ignoresRepeats() {
+        return true;
+    }
+
     @Override
     protected String answer(Asked asked, boolean accepted) {
-        return answer(asked, accepted, asked.kind() == Kind.PING ? "pong" : accepted ? "" : "Invalid topic");
-    }
-
-    @Override
-    protected String answerAlready(Asked asked) {
-        return answer(asked, false, "error:Already subscribed,topic:" + asked.topics().getFirst());
-    }
-
-    private String answer(Asked asked, boolean accepted, String message) {
+        String kind = asked.kind().name().toLowerCase(Locale.ROOT);
+        String message = asked.kind() == Kind.PING ? "pong"
+                : accepted ? kind
+                : isImpossible(asked) ? "args size >" + MOST_TOPICS
+                : "Invalid symbol :" + asked.topics();
         return "{\"success\":" + accepted + ",\"ret_msg\":\"" + message
                 + "\",\"conn_id\":\"2324d924-aa4d-45b0-a858-7b8be29ab52b\""
                 + (repeatingIds ? ",\"req_id\":" + quoted(asked.id()) : "")
-                + ",\"op\":\"" + asked.kind().name().toLowerCase(Locale.ROOT) + "\"}";
+                + ",\"op\":\"" + kind + "\"}";
     }
 }

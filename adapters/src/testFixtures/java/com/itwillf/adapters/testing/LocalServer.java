@@ -69,7 +69,6 @@ public abstract class LocalServer implements FakeExchange {
     private final Map<String, Connection[]> receivers = new ConcurrentHashMap<>();
     private final Map<String, String> lastTrades = new ConcurrentHashMap<>();
     private final Set<String> refusedTopics = ConcurrentHashMap.newKeySet();
-    private volatile boolean keepingGoodTopics;
     private volatile boolean refusingConnections;
     private volatile boolean answering = true;
     private volatile boolean answeringPings = true;
@@ -164,9 +163,9 @@ public abstract class LocalServer implements FakeExchange {
 
     protected abstract String answer(Asked asked, boolean accepted);
 
-    /** The refusal of a request for a topic that the connection has. */
-    protected String answerAlready(Asked asked) {
-        return answer(asked, false);
+    /** Whether a request for a topic that the connection has gets no answer and does nothing. */
+    protected boolean ignoresRepeats() {
+        return false;
     }
 
     /** Whether the exchange would refuse this, whatever the test wants. */
@@ -386,14 +385,6 @@ public abstract class LocalServer implements FakeExchange {
         }
     }
 
-    /**
-     * Whether a refused request takes effect for the topics that are not to blame. A request for a
-     * topic that the connection has is then refused too.
-     */
-    public final void keepGoodTopics(boolean keep) {
-        keepingGoodTopics = keep;
-    }
-
     /** Whether requests are answered. They take effect in any case. */
     public final void answerRequests(boolean answer) {
         answering = answer;
@@ -526,11 +517,13 @@ public abstract class LocalServer implements FakeExchange {
 
         private void request(Asked asked) {
             boolean subscribe = asked.kind() == Kind.SUBSCRIBE;
-            boolean already = keepingGoodTopics && subscribe && asked.topics().stream().anyMatch(this::has);
-            boolean refused = already || isImpossible(asked)
+            if (subscribe && ignoresRepeats() && asked.topics().stream().anyMatch(this::has)) {
+                return;
+            }
+            boolean refused = isImpossible(asked)
                     || asked.topics().stream().anyMatch(refusedTopics::contains);
             for (String topic : asked.topics()) {
-                if (!refused || keepingGoodTopics && !refusedTopics.contains(topic) && !has(topic)) {
+                if (!refused) {
                     if (subscribe) {
                         receivers.merge(topic, new Connection[] {this}, LocalServer::join);
                     } else {
@@ -538,7 +531,7 @@ public abstract class LocalServer implements FakeExchange {
                     }
                 }
             }
-            String text = already ? answerAlready(asked) : answer(asked, !refused);
+            String text = answer(asked, !refused);
             waitingAnswers.add(() -> {
                 send(text);
                 if (subscribe && !refused) {
