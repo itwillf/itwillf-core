@@ -22,7 +22,11 @@ public final class SecondBars {
     private static final long SECOND_MS = 1_000;
     /** How long after its end a second stays open, on top of the feed delay. */
     private static final long GRACE_MS = 500;
-    private static final long MAX_DELAY_MS = 10_000;
+    /**
+     * A feed further behind counts as lost. Less than the 60 s for which a connection can still be
+     * compared with the others.
+     */
+    private static final long MAX_DELAY_MS = 45_000;
     /** A trade dated further ahead of its arrival than this has no believable time. */
     public static final long MAX_AHEAD_MS = 10_000;
     private static final double MAX_LATE_SHARE = 0.01;
@@ -195,7 +199,7 @@ public final class SecondBars {
 
         void alive(long receivedMs) {
             delay.expire(receivedMs);
-            closeUntil(receivedMs - GRACE_MS - delay.medianMs());
+            closeUntil(receivedMs - GRACE_MS - delay.safeMs());
         }
 
         void advance(long nowMs) {
@@ -385,10 +389,14 @@ public final class SecondBars {
         }
     }
 
-    /** The median delay of the trades received in the past 10 s, kept up to date per trade. */
+    /**
+     * The delay of the trades received in the past 10 s: their median, kept up to date per trade,
+     * and the highest of the latest ones.
+     */
     private static final class FeedDelay {
         private static final long WINDOW_MS = 10_000;
         private static final int BUCKET_MS = 50;
+        private static final long SLOT_MS = 500;
         /** The last bucket takes everything from a minute up. */
         private static final int BUCKETS = 60_000 / BUCKET_MS + 1;
 
@@ -402,6 +410,10 @@ public final class SecondBars {
         /** Trades in buckets before {@code median}. */
         private int below;
         private boolean measured;
+        /** The half second in which the last trade was received. */
+        private long latestSlot = Long.MIN_VALUE;
+        private int highestInSlot;
+        private int highestInSlotBefore;
 
         boolean measured() {
             return measured;
@@ -409,6 +421,16 @@ public final class SecondBars {
 
         long medianMs() {
             return (long) median * BUCKET_MS;
+        }
+
+        /**
+         * How far behind the next trades may be. The median tells too late that a feed falls
+         * behind. So it is at least the highest delay in the last half second with trades and in
+         * the one before. Messages without a trade do not change that, because they can overtake
+         * trades that are held up at the exchange.
+         */
+        long safeMs() {
+            return (long) Math.max(median, Math.max(highestInSlot, highestInSlotBefore)) * BUCKET_MS;
         }
 
         /** The highest delay of the trades in the window, rounded like the median. 0 if none. */
@@ -439,6 +461,13 @@ public final class SecondBars {
             }
             measured = true;
             findMedian();
+            long slot = Math.floorDiv(nowMs, SLOT_MS);
+            if (slot != latestSlot) {
+                highestInSlotBefore = slot == latestSlot + 1 ? highestInSlot : 0;
+                highestInSlot = 0;
+                latestSlot = slot;
+            }
+            highestInSlot = Math.max(highestInSlot, index);
         }
 
         /** Forgets trades older than the window. If none is left, the last median stays. */

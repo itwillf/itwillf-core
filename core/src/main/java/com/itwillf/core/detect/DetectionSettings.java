@@ -18,13 +18,15 @@ import java.util.List;
  *                          a second apart, which looks like a move until the later one catches up
  * @param pageBar           the strength from which an event is on the page
  * @param alertBar          the strength from which it is an alert
+ * @param alertMove         the change since its start from which it is an alert too, however slowly
+ *                          it came
  * @param secondExchangeBonus what share of the weaker strength is added if two exchanges see the same
  *                          move; 0 to 1
  */
 public record DetectionSettings(List<Window> windows, double minDayVolumeUsd,
                                 double minWindowVolumeUsd, int minWindowTrades,
                                 double minVolumeMultiple, double volumeFloor, double volumeFactor,
-                                int confirmSeconds, double pageBar, double alertBar,
+                                int confirmSeconds, double pageBar, double alertBar, double alertMove,
                                 double secondExchangeBonus, BusyPeriods busyPeriods) {
 
     public DetectionSettings {
@@ -41,6 +43,7 @@ public record DetectionSettings(List<Window> windows, double minDayVolumeUsd,
         require(confirmSeconds >= 0, "confirmSeconds");
         require(pageBar > 0, "pageBar");
         require(alertBar >= pageBar, "alertBar is below pageBar");
+        require(alertMove > 0, "alertMove");
         require(secondExchangeBonus >= 0 && secondExchangeBonus <= 1, "secondExchangeBonus");
         require(busyPeriods != null, "no busyPeriods");
     }
@@ -53,8 +56,8 @@ public record DetectionSettings(List<Window> windows, double minDayVolumeUsd,
         return new DetectionSettings(
                 windows.stream().filter(window -> window.seconds() >= barSeconds).toList(),
                 minDayVolumeUsd, minWindowVolumeUsd, minWindowTrades, minVolumeMultiple,
-                volumeFloor, volumeFactor, 0, pageBar, alertBar, secondExchangeBonus,
-                busyPeriods);
+                volumeFloor, volumeFactor, 0, pageBar, alertBar, alertMove,
+                secondExchangeBonus, busyPeriods);
     }
 
     /**

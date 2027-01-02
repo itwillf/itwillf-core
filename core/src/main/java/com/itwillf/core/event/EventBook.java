@@ -113,6 +113,7 @@ public final class EventBook {
 
         List<TrackedEvent> changed = new ArrayList<>();
         for (CoinEvent event : events) {
+            promote(event, () -> event.promoteBySize(settings.alertMove(), nowMs, prices));
             event.endIfQuiet(nowMs);
             TrackedEvent report = event.report(nowMs, prices);
             if (report != null) {
@@ -270,13 +271,16 @@ public final class EventBook {
     }
 
     private void promote(CoinEvent event, Detection detection, Prices prices) {
-        Level before = event.level();
         double bar = alertBar.current(nowMs);
-        if (before == Level.ALERT || detection.strength() < bar
-                || isAlone(detection, event.key(), prices)) {
-            return;
+        if (event.level() != Level.ALERT && detection.strength() >= bar
+                && !isAlone(detection, event.key(), prices)) {
+            promote(event, () -> event.promote(detection, bar, nowMs, prices));
         }
-        event.promote(detection, bar, nowMs, prices);
+    }
+
+    private void promote(CoinEvent event, Runnable rule) {
+        Level before = event.level();
+        rule.run();
         if (event.level() != before) {
             alertBar.add(nowMs);
         }

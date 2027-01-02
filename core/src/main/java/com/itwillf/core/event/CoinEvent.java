@@ -377,6 +377,17 @@ final class CoinEvent {
         }
     }
 
+    /** A move that grows slowly has no strong window, and is an alert once it is large. */
+    void promoteBySize(double alertMove, long nowMs, Prices prices) {
+        Instrument liquid = prices.liquid().get(key);
+        boolean dollars = liquid == null || Coins.keyOf(liquid).equals(lead.name());
+        if (level == Level.MOVE && isOpen() && dollars && !interrupted
+                && lead.phase() != Phase.FADING && lead.isMoveOf(alertMove)) {
+            level = Level.ALERT;
+            alertedAt = Instant.ofEpochMilli(nowMs);
+        }
+    }
+
     void endIfQuiet(long nowMs) {
         if (isOpen() && !interrupted && nowMs - lastDetectionMs >= QUIET_MS) {
             end(EndReason.QUIET, nowMs);

@@ -71,6 +71,7 @@ itwillf:
     confirm-seconds: 2
     page-bar: 9.25
     alert-bar: 23
+    alert-move: 0.2
     second-exchange-bonus: 0.25 # of the weaker strength
     busy-periods:
       alerts: 3

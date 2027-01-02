@@ -56,6 +56,9 @@ final class MarketLoop implements AutoCloseable {
     private static final int TURN = 100;
     private static final Duration CLOSE_LIMIT = Duration.ofSeconds(3);
     private static final long LOG_INTERVAL_NANOS = Duration.ofMinutes(1).toNanos();
+    /** A connection this far behind is logged, and again once it is less than a second behind. */
+    private static final long BEHIND_MS = 5_000;
+    private static final long CAUGHT_UP_MS = 1_000;
 
     /**
      * What happened on one exchange since the last call of {@link #takeCounts}; pairs and delay are
@@ -218,6 +221,8 @@ final class MarketLoop implements AutoCloseable {
         private final BarRecorder recorder;
         private final Map<Integer, Set<String>> watched = new HashMap<>();
         private final Map<Integer, Gap> lastLoss = new HashMap<>();
+        /** The connections that run behind, and the furthest that each of them was. */
+        private final Map<Integer, Long> behind = new HashMap<>();
         private long busySecond;
         private int tradesThisSecond;
         private long lateSeen;
@@ -325,12 +330,28 @@ final class MarketLoop implements AutoCloseable {
             long worst = -1;
             for (Map.Entry<Integer, Set<String>> connection : watched.entrySet()) {
                 count += connection.getValue().size();
-                worst = Math.max(worst, bars.delayMs(connection.getKey()).orElse(-1));
+                long delay = bars.delayMs(connection.getKey()).orElse(-1);
+                worst = Math.max(worst, delay);
+                logBehind(connection.getKey(), delay);
             }
             pairs = count;
             delayMs = worst;
             late.addAndGet(bars.lateTrades() - lateSeen);
             lateSeen = bars.lateTrades();
+        }
+
+        private void logBehind(int connection, long delay) {
+            Long furthest = behind.get(connection);
+            if (furthest == null && delay >= BEHIND_MS) {
+                behind.put(connection, delay);
+                log.warn("Connection {} to {} runs {} ms behind", connection, exchange, delay);
+            } else if (furthest != null && delay < CAUGHT_UP_MS) {
+                behind.remove(connection);
+                log.info("Connection {} to {} has caught up. It ran up to {} ms behind", connection,
+                        exchange, furthest);
+            } else if (furthest != null && delay > furthest) {
+                behind.put(connection, delay);
+            }
         }
 
         private void handle(Message message) {
