@@ -30,8 +30,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 /** Holds the loop up by starting it only once the queue is full. */
+@ExtendWith(OutputCaptureExtension.class)
 class MarketLoopTest {
 
     private static final long MINUTE = Instant.parse("2026-12-25T10:00:00Z").toEpochMilli();
@@ -237,6 +241,24 @@ class MarketLoopTest {
         MarketLoop.Counts next = loop.takeCounts();
         assertEquals(3, next.pairs());
         assertEquals(0, next.trades() + next.tradesPerSecondPeak() + next.late() + next.queueMax());
+    }
+
+    @Test
+    void logsAConnectionThatRunsBehindOnceAndWhenItHasCaughtUp(CapturedOutput output)
+            throws InterruptedException {
+        loop.start();
+        loop.onCovered(0, Set.of(BTC), MINUTE);
+        loop.onCovered(1, Set.of(SOL), MINUTE);
+        loop.onTrade(0, trade(BTC, MINUTE + 1_000), MINUTE + 1_200);
+        loop.onTrade(1, trade(SOL, MINUTE + 1_000), MINUTE + 9_000);
+        Thread.sleep(500); // two rounds of 200 ms
+        loop.onTrade(1, trade(SOL, MINUTE + 30_000), MINUTE + 30_100);
+        Thread.sleep(300);
+
+        assertEquals(1, output.toString().split("Connection 1 to binance runs 8000 ms behind", -1).length - 1);
+        assertTrue(output.toString().contains(
+                "Connection 1 to binance has caught up. It ran up to 8000 ms behind"));
+        assertFalse(output.toString().contains("Connection 0 to binance runs"));
     }
 
     @Test

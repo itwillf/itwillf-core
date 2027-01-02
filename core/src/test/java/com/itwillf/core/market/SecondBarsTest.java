@@ -101,6 +101,59 @@ class SecondBarsTest {
     }
 
     @Test
+    void aStallLosesNothing() {
+        bars.covered(1, BOTH, T0);
+        promptTrades(0, 200);
+        // Nothing comes for 5 s, then everything at once.
+        for (int i = 200; i < 250; i++) {
+            trade(1, A, T0 + i * 100L, T0 + 25_000);
+        }
+        promptTrades(250, 600);
+        bars.alive(1, T0 + 61_000);
+
+        assertAllKnown(60);
+    }
+
+    @Test
+    void fallingBehindAndCatchingUpLosesNothing() {
+        bars.covered(1, BOTH, T0);
+        promptTrades(0, 200);
+        // For a minute trades come at half speed, until they run 30 s behind. Then the rest comes.
+        for (int i = 200; i < 500; i++) {
+            trade(1, A, T0 + i * 100L, T0 + 20_000 + (i - 200) * 200L);
+        }
+        for (int i = 500; i < 800; i++) {
+            trade(1, A, T0 + i * 100L, T0 + 80_000);
+        }
+        promptTrades(800, 1_200);
+        bars.alive(1, T0 + 121_000);
+
+        assertAllKnown(120);
+    }
+
+    @Test
+    void aPairThatRunsFurtherBehindThanMostLosesNothing() {
+        bars.covered(1, BOTH, T0);
+        for (int i = 0; i < 600; i++) {
+            long received = T0 + i * 100L;
+            trade(1, i % 4 == 0 ? B : A, i % 4 == 0 ? received - 3_000 : received, received);
+        }
+
+        assertEquals(List.of(), sink.unknown);
+        assertEquals(0, bars.lateTrades());
+    }
+
+    @Test
+    void oneStragglerDoesNotHoldTheOthersUpForLong() {
+        bars.covered(1, BOTH, T0);
+        trade(1, A, T0 + 20_000, T0 + 20_000);
+        trade(1, B, T0 + 12_000, T0 + 20_100);
+        trade(1, A, T0 + 21_500, T0 + 21_500);
+
+        assertEquals(seconds(T0, 21), starts());
+    }
+
+    @Test
     void aSilentConnectionNeverClosesAsQuiet() {
         bars.covered(1, BOTH, T0);
         bars.alive(1, T0 + 5_200);
@@ -235,20 +288,20 @@ class SecondBarsTest {
     }
 
     @Test
-    void aDelayOverTenSecondsIsAGapUntilItRecovers() {
+    void aDelayOverFortyFiveSecondsIsAGapUntilItRecovers() {
         bars.covered(1, BOTH, T0);
-        trade(1, A, T0 + 500, T0 + 12_500);
-        assertEquals(OptionalLong.of(12_000), bars.delayMs(1));
-        bars.alive(1, T0 + 14_500);
+        trade(1, A, T0 + 500, T0 + 46_500);
+        assertEquals(OptionalLong.of(46_000), bars.delayMs(1));
+        bars.alive(1, T0 + 48_500);
         assertEquals(List.of(BOTH, BOTH), unknowns());
 
         // The slow trade is more than 10 s old by now, so only the prompt one counts.
-        trade(1, A, T0 + 22_600, T0 + 22_600);
+        trade(1, A, T0 + 56_600, T0 + 56_600);
         assertEquals(OptionalLong.of(0), bars.delayMs(1));
         for (Set<Instrument> unknown : unknowns().subList(2, sink.closed.size())) {
             assertEquals(Set.of(), unknown);
         }
-        assertEquals(seconds(T0, 22), starts());
+        assertEquals(seconds(T0, 56), starts());
     }
 
     @Test
@@ -281,7 +334,7 @@ class SecondBarsTest {
         bars.dropped(1, Set.of("BUSDT", "UNKNOWN"));
         trade(1, B, T0 + 1_700, T0 + 1_700);
         trade(1, B, T0 + 100, T0 + 1_700);
-        bars.alive(1, T0 + 2_500);
+        bars.alive(1, T0 + 4_100);
 
         assertEquals(List.of(BOTH, Set.of(A)),
                 sink.closed.stream().map(ClosedSecond::pairs).toList());
@@ -418,6 +471,23 @@ class SecondBarsTest {
         assertEquals(2, bars.gapsHeld(1));
         bars.alive(1, T0 + 5_500);
         assertEquals(List.of(Set.of(), Set.of(A), Set.of(), Set.of(A), Set.of()), unknowns());
+    }
+
+    /** Ten trades a second of A, by number, that come at once. */
+    private void promptTrades(int from, int to) {
+        for (int i = from; i < to; i++) {
+            trade(1, A, T0 + i * 100L, T0 + i * 100L);
+        }
+    }
+
+    private void assertAllKnown(int count) {
+        assertEquals(0, bars.lateTrades());
+        assertEquals(List.of(), sink.unknown);
+        assertEquals(seconds(T0, count), starts());
+        for (ClosedSecond second : sink.closed) {
+            assertEquals(Set.of(), second.unknown());
+            assertEquals(10, second.traded().get(A).trades());
+        }
     }
 
     /** A second with a volume of 100 in all, {@code late} of it after the close. */
