@@ -352,6 +352,63 @@ class EventBookTest {
     }
 
     @Test
+    void aLargeMoveIsAnAlertHoweverSlowlyItCame() {
+        pump(8);
+        keepAlive(11, 300);
+        second(301, 149.9);
+        assertEquals(Level.MOVE, lastEvent().level());
+
+        second(302, 150);
+
+        assertEquals(Level.ALERT, lastEvent().level());
+        assertEquals(at(302), lastEvent().alertedAt());
+    }
+
+    @Test
+    void aLargeFallIsAnAlertToo() {
+        second(10, 92, from(100, move(XYZ, 10, -0.08, 8)));
+        assertEquals(Level.MOVE, lastEvent().level());
+
+        second(20, 50);
+
+        assertEquals(Level.ALERT, lastEvent().level());
+    }
+
+    @Test
+    void aLargeMoveThatFadesOrIsNotInTheLiquidPairIsNoAlert() {
+        prices.set(XYZ_BTC, ms(10), 110);
+        second(10, move(XYZ_BTC, 10, 0.1, 8));
+        prices.set(XYZ_BTC, ms(20), 160);
+        second(20);
+        assertEquals(Level.MOVE, lastEvent().level());
+
+        prices.set(XYZ_BTC, ms(30), 250);
+        second(30);
+        prices.set(XYZ_BTC, ms(40), 170);
+        prices.liquid.remove("XYZ");
+        second(40);
+        assertEquals(Phase.FADING, lastEvent().phase());
+        assertEquals(Level.MOVE, lastEvent().level());
+
+        prices.set(XYZ_BTC, ms(50), 251);
+        second(50);
+        assertEquals(Level.ALERT, lastEvent().level());
+    }
+
+    @Test
+    void anAlertBySizeCountsForBusyPeriods() {
+        for (String coin : List.of("A", "B", "C")) {
+            prices.watch(coin, pair(coin, "USDT"), 100);
+            prices.set(pair(coin, "USDT"), ms(5), 160);
+        }
+        second(5, move(pair("A", "USDT"), 5, 0.6, 7), move(pair("B", "USDT"), 5, 0.6, 7),
+                move(pair("C", "USDT"), 5, 0.6, 7));
+        assertEquals(3, events().stream().filter(e -> e.level() == Level.ALERT).count());
+
+        assertEquals(Level.MOVE, pump(13).level());
+    }
+
+    @Test
     void theAlertBarRisesInBusyPeriods() {
         List<Detection> three = new ArrayList<>();
         for (String coin : List.of("A", "B", "C")) {

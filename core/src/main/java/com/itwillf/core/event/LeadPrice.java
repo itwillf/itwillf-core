@@ -262,6 +262,11 @@ final class LeadPrice {
         return side == Direction.UP ? price > startPrice : price < startPrice;
     }
 
+    /** Whether the price is at least this fraction from the start, in the event's direction. */
+    boolean isMoveOf(double move) {
+        return direction != Direction.NONE && gain(price, direction) >= move - TINY;
+    }
+
     /** Whether the price is beyond the start, the other way, by at least this fraction. */
     boolean isPastStartBy(double move) {
         return pastStartMs != NEVER && -gain(price, direction) >= move - TINY;
