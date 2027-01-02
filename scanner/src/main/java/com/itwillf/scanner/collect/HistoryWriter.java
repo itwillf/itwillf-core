@@ -9,6 +9,7 @@ import com.itwillf.store.StoreException;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,7 +22,7 @@ final class HistoryWriter implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(HistoryWriter.class);
 
-    /** An hour. {@link BarStore#rollUp} takes in minutes that are up to 2 hours late, no more. */
+    /** An hour of an exchange. {@link BarStore#rollUp} takes in minutes that are up to 2 hours late, no more. */
     private static final int MAX_WAITING = 60;
     private static final Duration CLOSE_LIMIT = Duration.ofSeconds(3);
 
@@ -42,15 +43,18 @@ final class HistoryWriter implements AutoCloseable {
         thread = Thread.ofPlatform().name("history-writer").daemon().start(this::run);
     }
 
-    /** Never blocks. If an hour of blocks is waiting already, the oldest is dropped. */
+    /** Never blocks. If an hour of the exchange is waiting already, its oldest block is dropped. */
     void add(BarChunk chunk) {
         BarChunk dropped = null;
         boolean late;
         synchronized (waiting) {
             late = closing;
             if (!late) {
-                if (waiting.size() == MAX_WAITING) {
-                    dropped = waiting.removeFirst();
+                List<BarChunk> same = waiting.stream()
+                        .filter(other -> other.exchange().equals(chunk.exchange())).toList();
+                if (same.size() == MAX_WAITING) {
+                    dropped = same.getFirst();
+                    waiting.remove(dropped);
                 }
                 waiting.addLast(chunk);
                 waiting.notifyAll();

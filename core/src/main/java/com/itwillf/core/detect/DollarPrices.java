@@ -2,9 +2,11 @@ package com.itwillf.core.detect;
 
 import com.itwillf.core.market.Instrument;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /** The detector's pairs in dollars, now and up to 6 minutes back. */
@@ -32,10 +34,16 @@ final class DollarPrices implements Prices {
         liquidPairs = newLiquid;
         Map<String, Instrument> instruments = new HashMap<>();
         newLiquid.forEach((coin, pair) -> instruments.put(coin, pair.pair));
-        liquid = Map.copyOf(instruments);
+        // Always a new object, by which others notice that something may have changed.
+        liquid = Collections.unmodifiableMap(instruments);
         Set<String> names = new HashSet<>();
         crypto.forEach(pair -> names.add(pair.coin));
         cryptoMarket = Set.copyOf(names);
+    }
+
+    /** The pairs of every coin. */
+    Map<String, Set<Instrument>> byCoin() {
+        return byCoin;
     }
 
     /** The largest dollar pair of this coin; null if it is not liquid. */
@@ -88,6 +96,30 @@ final class DollarPrices implements Prices {
         double volume = onlyBuys
                 ? pair.seconds.buyVolume(from, end) : pair.seconds.volume(from, end);
         return volume * rates.rate(instrument.quote(), (pair.seconds.last() + 1) * SECOND_MS);
+    }
+
+    @Override
+    public double dayVolume(Instrument instrument) {
+        WatchedPair pair = watched(instrument);
+        return pair == null ? Double.NaN : pair.dayVolume()
+                * rates.rate(instrument.quote(), (pair.seconds.last() + 1) * SECOND_MS);
+    }
+
+    @Override
+    public boolean isEvaluated(Instrument instrument) {
+        WatchedPair pair = watched(instrument);
+        return pair != null && pair.isReady();
+    }
+
+    @Override
+    public boolean canDetect(Instrument instrument) {
+        return isEvaluated(instrument) && watched(instrument).hasShortestWindow();
+    }
+
+    @Override
+    public boolean isNew(String coin) {
+        return !byCoin.isEmpty() && pairsOf(coin).stream().map(this::watched).filter(Objects::nonNull)
+                .allMatch(pair -> pair.isYoung((pair.seconds.last() + 1) * SECOND_MS));
     }
 
     @Override

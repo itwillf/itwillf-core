@@ -33,9 +33,10 @@ final class Market {
     /** The second that all numbers are of. */
     private long second = Long.MIN_VALUE;
 
-    Market(int windows) {
-        crypto = new Group(windows);
-        stocks = new Group(windows);
+    /** @param stocksFrom has the stocks to compare with if there are too few here; or null */
+    Market(int windows, Market stocksFrom) {
+        crypto = new Group(windows, null);
+        stocks = new Group(windows, stocksFrom == null ? null : stocksFrom.stocks);
     }
 
     void coins(List<WatchedPair> newCrypto, List<WatchedPair> newStocks) {
@@ -60,8 +61,14 @@ final class Market {
     /**
      * By window. All 0 if the group has fewer than 5 coins. NaN if it has more, but fewer than 5
      * of them are known at that second: then nobody can tell what the market did.
+     *
+     * <p>If it has fewer than 5 coins and there is a substitute, the numbers are those of the
+     * substitute's coins, at the second of this market. They are NaN if fewer than 5 are known, also
+     * if it has no more: the other exchange has many, so it is not ready yet.
      */
     final class Group {
+        /** Of another exchange; or null. */
+        private final Group substitute;
         private List<WatchedPair> coins = List.of();
         private final boolean[] measured;
         private final double[] change;
@@ -71,7 +78,8 @@ final class Market {
         private double[] changes = new double[0];
         private double[] volumes = new double[0];
 
-        Group(int windows) {
+        Group(int windows, Group substitute) {
+            this.substitute = substitute;
             measured = new boolean[windows];
             change = new double[windows];
             changeSpread = new double[windows];
@@ -81,10 +89,6 @@ final class Market {
 
         private void coins(List<WatchedPair> newCoins) {
             coins = newCoins;
-            if (changes.length < coins.size()) {
-                changes = new double[coins.size()];
-                volumes = new double[coins.size()];
-            }
         }
 
         double change(int window) {
@@ -113,11 +117,17 @@ final class Market {
                 return;
             }
             measured[window] = true;
-            double tooFew = coins.size() < MIN_COINS ? 0 : Double.NaN;
+            boolean isSubstituted = coins.size() < MIN_COINS && substitute != null;
+            List<WatchedPair> compared = isSubstituted ? substitute.coins : coins;
+            double tooFew = coins.size() < MIN_COINS && !isSubstituted ? 0 : Double.NaN;
+            if (changes.length < compared.size()) {
+                changes = new double[compared.size()];
+                volumes = new double[compared.size()];
+            }
             int changeCount = 0;
             int volumeCount = 0;
-            for (WatchedPair coin : coins) {
-                // A faster connection may be ahead of this second already.
+            for (WatchedPair coin : compared) {
+                // A faster connection, or the other exchange, may be ahead of this second already.
                 long latest = Math.min(second, coin.seconds.last());
                 if (second - latest > MAX_BEHIND) {
                     continue;

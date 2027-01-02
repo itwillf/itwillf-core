@@ -1,11 +1,15 @@
 package com.itwillf.adapters.binance;
 
+import com.itwillf.adapters.common.Protocol;
+import com.itwillf.adapters.common.StreamMessage;
 import com.itwillf.core.market.Side;
 import com.itwillf.core.market.Trade;
 import java.io.IOException;
 import java.io.StringWriter;
+import java.net.URI;
 import java.util.List;
 import java.util.Locale;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -14,12 +18,9 @@ import tools.jackson.core.ObjectWriteContext;
 import tools.jackson.core.json.JsonFactory;
 
 /** Reads stream messages in one pass, because thousands arrive every second. Writes requests. */
-final class BinanceMessages {
+final class BinanceProtocol implements Protocol {
 
     private static final JsonFactory JSON = new JsonFactory();
-
-    private BinanceMessages() {
-    }
 
     /** The fields we look at, wherever a message carries them. */
     private static final class Fields {
@@ -35,7 +36,43 @@ final class BinanceMessages {
         boolean error;
     }
 
-    static BinanceMessage parse(String text) throws IOException {
+    @Override
+    public String exchange() {
+        return "binance";
+    }
+
+    @Override
+    public URI endpoint(URI stream) {
+        return stream.resolve("/stream");
+    }
+
+    @Override
+    public String subscribe(long id, List<String> symbols) {
+        return request(id, "SUBSCRIBE", symbols);
+    }
+
+    @Override
+    public String unsubscribe(long id, List<String> symbols) {
+        return request(id, "UNSUBSCRIBE", symbols);
+    }
+
+    @Override
+    public String ping(long token) {
+        return null;
+    }
+
+    @Override
+    public int pairsPerRequest() {
+        return 100;
+    }
+
+    @Override
+    public boolean consecutiveIds() {
+        return true;
+    }
+
+    @Override
+    public StreamMessage parse(String text) throws IOException {
         try (JsonParser parser = JSON.createParser(ObjectReadContext.empty(), text)) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
                 throw new IOException("Binance message is not a JSON object");
@@ -48,12 +85,13 @@ final class BinanceMessages {
             return message(fields);
         } catch (RuntimeException e) {
             // Jackson 3 and the Trade constructor both report bad input with unchecked exceptions.
-            throw new IOException("Unreadable Binance message", e);
+            // The messages of these two quote the input, control characters included.
+            throw new IOException("Unreadable Binance message",
+                    e instanceof JacksonException || e instanceof NumberFormatException ? null : e);
         }
     }
 
-    /** A request to start or stop the trade streams of these pairs. */
-    static String request(long id, String method, List<String> symbols) {
+    private static String request(long id, String method, List<String> symbols) {
         StringWriter text = new StringWriter();
         try (JsonGenerator json = JSON.createGenerator(ObjectWriteContext.empty(), text)) {
             json.writeStartObject();
@@ -101,23 +139,23 @@ final class BinanceMessages {
         return parser.currentToken() == JsonToken.VALUE_NUMBER_INT ? parser.getLongValue() : null;
     }
 
-    private static BinanceMessage message(Fields fields) throws IOException {
+    private static StreamMessage message(Fields fields) throws IOException {
         if ("aggTrade".equals(fields.event)) {
             return trade(fields);
         }
         if ("serverShutdown".equals(fields.event)) {
-            return new BinanceMessage.ServerShutdown();
+            return new StreamMessage.Closing();
         }
         if (fields.event == null && fields.requestId != null && (fields.result || fields.error)) {
-            return new BinanceMessage.Reply(fields.requestId, !fields.error);
+            return new StreamMessage.Reply(fields.requestId, !fields.error);
         }
         if (fields.event == null && fields.error) {
-            return new BinanceMessage.Reply(BinanceMessage.Reply.NO_ID, false);
+            return new StreamMessage.Reply(StreamMessage.Reply.NO_ID, false);
         }
-        return new BinanceMessage.Other();
+        return new StreamMessage.Other();
     }
 
-    private static BinanceMessage trade(Fields fields) throws IOException {
+    private static StreamMessage trade(Fields fields) throws IOException {
         if (fields.symbol == null || fields.price == null || fields.quantity == null
                 || fields.tradeId == null || fields.timeMs == null || fields.buyerIsMaker == null) {
             throw new IOException("Binance trade with a field missing");
@@ -127,7 +165,7 @@ final class BinanceMessages {
         }
         // When the buyer's order was resting on the book, the seller took it.
         Side takerSide = fields.buyerIsMaker ? Side.SELL : Side.BUY;
-        return new BinanceMessage.AggTrade(new Trade("binance", fields.symbol, Double.parseDouble(fields.price),
-                Double.parseDouble(fields.quantity), takerSide, fields.timeMs, fields.tradeId));
+        return new StreamMessage.Trades(List.of(new Trade("binance", fields.symbol, Double.parseDouble(fields.price),
+                Double.parseDouble(fields.quantity), takerSide, fields.timeMs, fields.tradeId)));
     }
 }

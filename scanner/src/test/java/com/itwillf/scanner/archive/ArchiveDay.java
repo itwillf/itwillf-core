@@ -23,13 +23,14 @@ import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
 
 /**
- * One UTC day of every pair in one compressed file: only the seconds that traded, ordered by time so
+ * One UTC day of every pair of an exchange in one compressed file: only the seconds that traded, ordered by time so
  * that a replay reads them as they come. A file is complete, or it does not exist.
  */
 final class ArchiveDay implements Closeable {
 
     static final int SECONDS = 24 * 60 * 60;
-    static final String EXCHANGE = "binance";
+    /** Its files are named by the day alone, as before there was a second exchange. */
+    private static final String FIRST_EXCHANGE = "binance";
 
     private static final int FORMAT = 1;
     private static final int BUFFER = 1 << 16;
@@ -37,8 +38,8 @@ final class ArchiveDay implements Closeable {
     private static final int ROW_BYTES = Short.BYTES + 6 * Double.BYTES + Integer.BYTES;
 
     /**
-     * A pair and the seconds of the day from its first candle to its last one, both included. What
-     * is not in the file between them did not trade.
+     * A pair and the seconds of the day in which it was there, from the first to the last, both
+     * included. What is not in the file between them did not trade.
      */
     record Pair(Instrument instrument, int firstSecond, int lastSecond) {
     }
@@ -74,6 +75,11 @@ final class ArchiveDay implements Closeable {
         int size() {
             return size;
         }
+
+        /** The first that traded; there must be one. */
+        int firstSecond() {
+            return seconds[0];
+        }
     }
 
     private final DataInputStream in;
@@ -86,17 +92,18 @@ final class ArchiveDay implements Closeable {
         rows = new byte[pairs.size() * ROW_BYTES];
     }
 
-    static Path file(Path directory, LocalDate date) {
-        return directory.resolve(date + ".seconds");
+    static Path file(Path directory, String exchange, LocalDate date) {
+        return directory.resolve((exchange.equals(FIRST_EXCHANGE) ? "" : exchange + "-") + date + ".seconds");
     }
 
     // Writing
 
-    static void write(Path directory, LocalDate date, List<PairDay> days) throws IOException {
+    static void write(Path directory, String exchange, LocalDate date, List<PairDay> days)
+            throws IOException {
         if (days.size() > Short.MAX_VALUE) {
             throw new IllegalArgumentException(days.size() + " pairs");
         }
-        Path file = file(directory, date);
+        Path file = file(directory, exchange, date);
         Path unfinished = Files.createTempFile(directory, date + "-", ".unfinished");
         try {
             var deflater = new Deflater(Deflater.BEST_SPEED);
@@ -154,17 +161,18 @@ final class ArchiveDay implements Closeable {
 
     // Reading
 
-    static ArchiveDay open(Path directory, LocalDate date) throws IOException {
+    static ArchiveDay open(Path directory, String exchange, LocalDate date) throws IOException {
+        Path file = file(directory, exchange, date);
         var in = new DataInputStream(new InflaterInputStream(
-                Files.newInputStream(file(directory, date)), new Inflater(), BUFFER));
+                Files.newInputStream(file), new Inflater(), BUFFER));
         try {
             if (in.readInt() != FORMAT || in.readLong() != date.toEpochDay()) {
-                throw new IOException(file(directory, date) + " is not a file of this day and format");
+                throw new IOException(file + " is not a file of this day and format");
             }
             int count = in.readInt();
             List<Pair> pairs = new ArrayList<>(count);
             for (int i = 0; i < count; i++) {
-                pairs.add(new Pair(new Instrument(EXCHANGE, in.readUTF(), in.readUTF(), in.readUTF()),
+                pairs.add(new Pair(new Instrument(exchange, in.readUTF(), in.readUTF(), in.readUTF()),
                         in.readInt(), in.readInt()));
             }
             return new ArchiveDay(in, List.copyOf(pairs));

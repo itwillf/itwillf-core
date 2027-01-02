@@ -48,7 +48,7 @@ class DetectorFuzzTest {
     private static final long MINUTE_MS = 60_000;
     private static final CoinTable COINS = new CoinTable(Set.of("USDT", "USDC"), Set.of("EUR"),
             Set.of("S1B", "S2B", "S3B", "S4B", "S5B"), Map.of("WBTC", new Tracker("BTC", 1),
-                    "S1X", new Tracker("S1B", 3), "C3L", new Tracker("C3", 2)));
+                    "S1X", new Tracker("S1B", 3), "C3L", new Tracker("C3", 2)), Map.of());
 
     /** What was found in one minute. */
     private static final class Minute {
@@ -105,8 +105,8 @@ class DetectorFuzzTest {
     private static final class Feed {
         final Random random;
         final Trading trading;
-        final Detector detector = new Detector(TestSettings.DEFAULT, COINS);
-        final Detector plain = new Detector(TestSettings.DEFAULT, COINS);
+        final Detector detector = new Detector(TestSettings.DEFAULT, COINS, null);
+        final Detector plain = new Detector(TestSettings.DEFAULT, COINS, null);
         final BarRecorder recorder = new BarRecorder(Trading.EXCHANGE, this::history);
         final List<Instrument> pairs = new ArrayList<>();
         final Map<Instrument, Integer> connections = new HashMap<>();

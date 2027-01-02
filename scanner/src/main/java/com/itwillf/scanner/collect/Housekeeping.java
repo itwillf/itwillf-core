@@ -8,6 +8,8 @@ import com.itwillf.store.Cleanup;
 import com.itwillf.store.StoreException;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -25,15 +27,15 @@ final class Housekeeping implements AutoCloseable {
     private static final Duration FIRST = Duration.ofMinutes(1);
     private static final Duration INTERVAL = Duration.ofHours(1);
 
-    private final String exchange;
+    private final List<String> exchanges;
     private final BarStore store;
     private final Cleanup cleanup;
     private final Clock clock;
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().name("housekeeping").daemon().factory());
 
-    Housekeeping(String exchange, BarStore store, Cleanup cleanup, Clock clock) {
-        this.exchange = requireNonNull(exchange, "exchange");
+    Housekeeping(Collection<String> exchanges, BarStore store, Cleanup cleanup, Clock clock) {
+        this.exchanges = List.copyOf(exchanges);
         this.store = requireNonNull(store, "store");
         this.cleanup = requireNonNull(cleanup, "cleanup");
         this.clock = requireNonNull(clock, "clock");
@@ -45,7 +47,9 @@ final class Housekeeping implements AutoCloseable {
 
     /** One round. Rolls up first, because the cleanup deletes minutes. */
     void run() {
-        attempt("roll up price history", () -> store.rollUp(exchange, clock.instant()));
+        for (String exchange : exchanges) {
+            attempt("roll up the price history of " + exchange, () -> store.rollUp(exchange, clock.instant()));
+        }
         attempt("delete old price history",
                 () -> log.info("Deleted {} old blocks of price history", cleanup.run(clock.instant())));
     }

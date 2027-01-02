@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,7 +35,6 @@ class HousekeepingTest {
     /** Due for deletion, but still within the hours that are rolled up. */
     private static final Instant OLD = NOW.minus(Duration.ofDays(3)).minus(Duration.ofMinutes(20));
     private static final Instant RECENT = NOW.minus(Duration.ofHours(1));
-    private static final Instrument BTC = new Instrument("binance", "BTCUSDT", "BTC", "USDT");
 
     private String url;
     private HikariDataSource pool;
@@ -46,7 +46,8 @@ class HousekeepingTest {
         url = TestDatabase.freshUrl();
         pool = Database.open(url, 2);
         store = new BarStore(pool);
-        housekeeping = new Housekeeping("binance", store, new Cleanup(pool), Clock.fixed(NOW, ZoneOffset.UTC));
+        housekeeping = new Housekeeping(List.of("binance", "bybit"), store, new Cleanup(pool),
+                Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     @AfterEach
@@ -78,6 +79,18 @@ class HousekeepingTest {
     }
 
     @Test
+    void aFailureOnOneExchangeDoesNotStopTheNext() throws SQLException {
+        put(OLD);
+        execute("update bar_chunk set body = '\\x0102'");
+        store.put(chunk("bybit", OLD));
+
+        housekeeping.run();
+
+        assertEquals(1, store.read("bybit", 60, Instant.EPOCH, NOW).size());
+        assertEquals(0, store.read("bybit", 10, Instant.EPOCH, NOW).size());
+    }
+
+    @Test
     void everyRoundRollsUpAndDeletes() {
         housekeeping.run();
         put(OLD);
@@ -93,7 +106,7 @@ class HousekeepingTest {
         pool.close();
         // Nobody listens on port 1.
         pool = Database.open("postgresql://u:p@localhost:1/db", 1);
-        try (var unreachable = new Housekeeping("binance", new BarStore(pool), new Cleanup(pool),
+        try (var unreachable = new Housekeeping(List.of("binance", "bybit"), new BarStore(pool), new Cleanup(pool),
                 Clock.fixed(NOW, ZoneOffset.UTC))) {
             unreachable.run();
         }
@@ -103,8 +116,13 @@ class HousekeepingTest {
     }
 
     private void put(Instant start) {
-        store.put(new BarChunk("binance", 10, start.toEpochMilli(), Map.of(BTC,
-                new Bar[] {Bar.NONE, Bar.NONE, Bar.NONE, Bar.NONE, Bar.NONE, Bar.NONE})));
+        store.put(chunk("binance", start));
+    }
+
+    private static BarChunk chunk(String exchange, Instant start) {
+        return new BarChunk(exchange, 10, start.toEpochMilli(),
+                Map.of(new Instrument(exchange, "BTCUSDT", "BTC", "USDT"),
+                        new Bar[] {Bar.NONE, Bar.NONE, Bar.NONE, Bar.NONE, Bar.NONE, Bar.NONE}));
     }
 
     private int count(int barSeconds) {

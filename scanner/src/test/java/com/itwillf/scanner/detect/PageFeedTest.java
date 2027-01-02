@@ -29,6 +29,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.IntStream;
 import org.apache.catalina.startup.Tomcat;
@@ -209,7 +210,7 @@ class PageFeedTest {
     void thePublisherKeepsItUpToDateBeforeAndAfterItTakesOver() throws Exception {
         var before = store.claim();
         before.publish(List.of(event(1)));
-        try (var publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), feed)) {
+        try (var publisher = new EventPublisher(new Takeover(store, Set.of("binance"), Clock.systemUTC()), feed)) {
             publisher.start(Optional::empty);
             FakeBinance.await("the first read", feed::isReady);
             BufferedReader lines = follow("");

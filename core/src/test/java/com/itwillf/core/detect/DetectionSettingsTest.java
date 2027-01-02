@@ -71,6 +71,6 @@ class DetectionSettingsTest {
     private static DetectionSettings settings(List<Window> windows, int confirmSeconds,
                                               double pageBar, double alertBar) {
         return new DetectionSettings(windows, 250_000, 25_000, 10, 5, 0.6, 1, confirmSeconds,
-                pageBar, alertBar, BUSY);
+                pageBar, alertBar, 0.25, BUSY);
     }
 }

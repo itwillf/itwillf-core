@@ -1,5 +1,6 @@
 package com.itwillf.store;
 
+import com.itwillf.core.coin.CoinLink;
 import com.itwillf.core.event.EventMemory;
 import com.itwillf.core.event.Level;
 import com.itwillf.core.event.Phase;
@@ -102,6 +103,17 @@ class CleanupTest {
     }
 
     @Test
+    void neverDeletesCoinLinks() throws SQLException {
+        new EventStore(pool).claim().link(new CoinLink("ABC", "binance", "bybit",
+                NOW.minus(Duration.ofDays(400)), 1, 1));
+        addBars(10, Duration.ofHours(1), 10);
+
+        assertEquals(1, new Cleanup(pool, 1).run(NOW));
+
+        assertEquals("1", query("select count(*) from coin_link"));
+    }
+
+    @Test
     void forgetsOldMemory() throws SQLException {
         var publisher = new EventStore(pool).claim();
         publisher.publishTracked(List.of(
@@ -151,7 +163,8 @@ class CleanupTest {
         return new TrackedEvent(
                 EventSamples.pump(new UUID(0, number), String.valueOf(number), Level.MOVE, phase, at, at),
                 new EventMemory("ABCUSDT", Map.of("ABCUSDT", 1.0), 1.2, 0, 1_000, 2_000,
-                        EventMemory.NOT_INTERRUPTED, Map.of(), 1, 2, EventMemory.NOT_PAST_START, null, null, false));
+                        EventMemory.NOT_INTERRUPTED, Map.of(), 1, 2, EventMemory.NOT_PAST_START, null, null, false,
+                        null, null));
     }
 
     @Test

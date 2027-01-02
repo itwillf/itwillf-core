@@ -1,4 +1,4 @@
-package com.itwillf.adapters.binance;
+package com.itwillf.adapters.common;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -13,13 +13,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-class WeightBudgetTest {
+class RequestBudgetTest {
 
     private static final long MINUTE = Duration.ofMinutes(1).toNanos();
 
     /** Close to the end of the range, because a nanoTime may wrap around. */
     private final AtomicLong clock = new AtomicLong(Long.MAX_VALUE - MINUTE / 2);
-    private final WeightBudget budget = new WeightBudget(10, clock::get);
+    private final RequestBudget budget = new RequestBudget(10, clock::get);
     private final List<String> passed = new CopyOnWriteArrayList<>();
     private final AtomicReference<Throwable> failed = new AtomicReference<>();
 
@@ -129,6 +129,30 @@ class WeightBudgetTest {
         waiting.join(5_000);
         assertEquals(InterruptedException.class, failed.get().getClass());
         assertThrows(InterruptedException.class, () -> budget.take(2));
+    }
+
+    @Test
+    void holdsWhatIsTooMuchForFiveSeconds() throws Exception {
+        RequestBudget narrow = new RequestBudget(10, 4, clock::get);
+        narrow.take(3);
+        advance(Duration.ofSeconds(1));
+        narrow.take(1);
+
+        Thread next = new Thread(() -> {
+            try {
+                narrow.take(3);
+            } catch (Throwable e) {
+                failed.set(e);
+            }
+        });
+        next.start();
+        assertWaits(next);
+        advance(Duration.ofSeconds(4).minusNanos(1));
+        assertWaits(next);
+        advance(Duration.ofNanos(1));
+        assertPasses(next);
+        assertThrows(IllegalArgumentException.class, () -> narrow.take(5));
+        narrow.close();
     }
 
     @Test

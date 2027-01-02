@@ -1,27 +1,29 @@
 package com.itwillf.adapters.binance;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.itwillf.adapters.common.StreamMessage;
 import com.itwillf.core.market.Side;
 import com.itwillf.core.market.Trade;
 import java.io.IOException;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
-class BinanceMessagesTest {
+class BinanceProtocolTest {
 
     private static final String TRADE = """
             {"stream":"bnbbtc@aggTrade","data":{"e":"aggTrade","E":1672515782140,"s":"BNBBTC","a":12345,\
             "p":"0.001","q":"100","f":100,"l":105,"T":1672515782136,"m":true,"M":true}}""";
 
-    private static BinanceMessage parse(String text) throws IOException {
-        return BinanceMessages.parse(text);
+    private static StreamMessage parse(String text) throws IOException {
+        return new BinanceProtocol().parse(text);
     }
 
-    private static BinanceMessage trade(Side side) {
-        return new BinanceMessage.AggTrade(
-                new Trade("binance", "BNBBTC", 0.001, 100, side, 1672515782136L, 12345));
+    private static StreamMessage trade(Side side) {
+        return new StreamMessage.Trades(List.of(
+                new Trade("binance", "BNBBTC", 0.001, 100, side, 1672515782136L, 12345)));
     }
 
     @Test
@@ -36,17 +38,17 @@ class BinanceMessagesTest {
 
     @Test
     void readsReplies() throws IOException {
-        assertEquals(new BinanceMessage.Reply(3, true), parse("{\"result\":null,\"id\":3}"));
-        assertEquals(new BinanceMessage.Reply(3, false), parse("{\"code\":2,\"msg\":\"bad\",\"id\":3}"));
-        assertEquals(new BinanceMessage.Reply(3, false),
+        assertEquals(new StreamMessage.Reply(3, true), parse("{\"result\":null,\"id\":3}"));
+        assertEquals(new StreamMessage.Reply(3, false), parse("{\"code\":2,\"msg\":\"bad\",\"id\":3}"));
+        assertEquals(new StreamMessage.Reply(3, false),
                 parse("{\"error\":{\"code\":2,\"msg\":\"bad\"},\"id\":3}"));
     }
 
     @Test
-    void readsServerShutdown() throws IOException {
-        assertEquals(new BinanceMessage.ServerShutdown(),
+    void readsClosing() throws IOException {
+        assertEquals(new StreamMessage.Closing(),
                 parse("{\"e\":\"serverShutdown\",\"E\":1672515782140}"));
-        assertEquals(new BinanceMessage.ServerShutdown(),
+        assertEquals(new StreamMessage.Closing(),
                 parse("{\"stream\":\"!serverShutdown\",\"data\":{\"e\":\"serverShutdown\",\"E\":1}}"));
     }
 
@@ -55,15 +57,15 @@ class BinanceMessagesTest {
         assertEquals(trade(Side.SELL), parse(TRADE
                 .replace("\"M\":true", "\"M\":true,\"id\":9,\"x\":{\"p\":\"5\",\"data\":[1,{}]},\"data\":{\"s\":\"X\"}")
                 .replace("\"stream\"", "\"new\":[{\"e\":\"other\"}],\"stream\"")));
-        assertEquals(new BinanceMessage.Other(), parse("{\"stream\":\"a@b\",\"data\":{\"e\":\"24hrTicker\"}}"));
-        assertEquals(new BinanceMessage.Other(), parse("{}"));
-        assertEquals(new BinanceMessage.Other(), parse("{\"id\":\"abc\",\"result\":null}"));
+        assertEquals(new StreamMessage.Other(), parse("{\"stream\":\"a@b\",\"data\":{\"e\":\"24hrTicker\"}}"));
+        assertEquals(new StreamMessage.Other(), parse("{}"));
+        assertEquals(new StreamMessage.Other(), parse("{\"id\":\"abc\",\"result\":null}"));
     }
 
     @Test
     void readsTheFirstTradeId() throws IOException {
-        assertEquals(new BinanceMessage.AggTrade(
-                new Trade("binance", "BNBBTC", 0.001, 100, Side.SELL, 1672515782136L, 0)),
+        assertEquals(new StreamMessage.Trades(List.of(
+                new Trade("binance", "BNBBTC", 0.001, 100, Side.SELL, 1672515782136L, 0))),
                 parse(TRADE.replace("12345", "0")));
     }
 
@@ -91,6 +93,17 @@ class BinanceMessagesTest {
     }
 
     @Test
+    void whatItThrowsDoesNotQuoteTheInput() {
+        IOException thrown = assertThrows(IOException.class,
+                () -> parse(TRADE.replace("\"0.001\"", "\"1\\u001b[31m\\n\"")));
+
+        assertNull(thrown.getCause());
+        // Jackson's message would have the word in it.
+        assertNull(assertThrows(IOException.class, () -> parse("\u001b[31m")).getCause());
+        assertNull(assertThrows(IOException.class, () -> parse("{\"a\":x\u001b[31m}")).getCause());
+    }
+
+    @Test
     void throwsNothingButIOExceptionForBrokenText() {
         for (String text : new String[] {"", "   ", "hello", "{", "[]", "5", "null", "{\"a\":}", "{\"a\":1}x",
                 "{\"a\":1}{", "{\"data\":{", "{\"a\":\"\\q\"}", "[".repeat(10_000),
@@ -105,7 +118,7 @@ class BinanceMessagesTest {
 
     @Test
     void anErrorWithoutAnIdIsARefusal() throws Exception {
-        assertEquals(new BinanceMessage.Reply(BinanceMessage.Reply.NO_ID, false),
+        assertEquals(new StreamMessage.Reply(StreamMessage.Reply.NO_ID, false),
                 parse("{\"error\":{\"code\":3,\"msg\":\"Invalid JSON\"},\"id\":null}"));
     }
 
@@ -113,6 +126,6 @@ class BinanceMessagesTest {
     void writesRequestsForAnySymbol() {
         assertEquals("{\"method\":\"SUBSCRIBE\",\"params\":[\"btcusdt@aggTrade\",\"币安人生usdt@aggTrade\","
                 + "\"a\\\"\\\\b@aggTrade\"],\"id\":7}",
-                BinanceMessages.request(7, "SUBSCRIBE", List.of("BTCUSDT", "币安人生USDT", "A\"\\B")));
+                new BinanceProtocol().subscribe(7, List.of("BTCUSDT", "币安人生USDT", "A\"\\B")));
     }
 }

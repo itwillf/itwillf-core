@@ -3,7 +3,6 @@ package com.itwillf.scanner.detect;
 import static com.itwillf.scanner.detect.PastCandles.HOUR_MS;
 import static java.util.Objects.requireNonNull;
 
-import com.itwillf.core.event.TrackedEvent;
 import com.itwillf.core.market.BarChunk;
 import com.itwillf.core.market.ExchangeAdapter;
 import com.itwillf.core.market.Instrument;
@@ -21,15 +20,15 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
-import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
  * Gives the detection its past, on a thread of its own: first what is stored, then candles from the
  * exchange for the pairs that lack more than an hour of the past day. Once the pairs have their
- * past, except for a few that keep failing, it takes over publishing and lets the detection begin.
- * After that it does the same for each pair that appears later.
+ * past, except for a few that keep failing, the detection of the exchange begins, in its turn as
+ * {@link SharedStart} says. After that it does the same for each pair that appears later. There is one
+ * for each exchange.
  */
 public final class WarmUp implements AutoCloseable {
 
@@ -38,8 +37,8 @@ public final class WarmUp implements AutoCloseable {
 
         void history(BarChunk chunk);
 
-        /** These pairs are ready, and these events go on. */
-        void start(List<TrackedEvent> resumed, Map<Instrument, OptionalLong> pairs);
+        /** The first pairs of this exchange are ready. If it is the first one, these events go on. */
+        void start(String exchange, Resumed resumed, Map<Instrument, OptionalLong> pairs);
 
         /** With the time of its listing for each pair that is new. */
         void ready(Map<Instrument, OptionalLong> pairs);
@@ -75,7 +74,7 @@ public final class WarmUp implements AutoCloseable {
     private final String exchange;
     private final BarStore store;
     private final Target target;
-    private final Supplier<List<TrackedEvent>> takeover;
+    private final SharedStart sharedStart;
     private final Clock clock;
     private final Timing timing;
 
@@ -102,25 +101,25 @@ public final class WarmUp implements AutoCloseable {
     private Thread thread; // guarded by this
     private volatile boolean closed;
 
-    /** @param takeover claims the store and returns the events to go on with */
-    public WarmUp(String exchange, BarStore store, LiveWatch target,
-                  Supplier<List<TrackedEvent>> takeover, Clock clock) {
-        this(exchange, store, target, takeover, clock, Timing.USUAL);
+    /** @param sharedStart the same for every exchange */
+    public WarmUp(String exchange, BarStore store, LiveWatch target, SharedStart sharedStart, Clock clock) {
+        this(exchange, store, target, sharedStart, clock, Timing.USUAL);
     }
 
-    WarmUp(String exchange, BarStore store, Target target, Supplier<List<TrackedEvent>> takeover,
-           Clock clock, Timing timing) {
+    WarmUp(String exchange, BarStore store, Target target, SharedStart sharedStart, Clock clock,
+           Timing timing) {
         this.exchange = requireNonNull(exchange, "exchange");
         this.store = requireNonNull(store, "store");
         this.target = requireNonNull(target, "target");
-        this.takeover = requireNonNull(takeover, "takeover");
+        this.sharedStart = requireNonNull(sharedStart, "sharedStart");
         this.clock = requireNonNull(clock, "clock");
         this.timing = requireNonNull(timing, "timing");
     }
 
     /**
      * @param coverage the pairs to prepare
-     * @param loop     runs work on the market loop's thread, in order; may drop it once closed
+     * @param loop     runs work on the market loop's thread, in order with what this exchange
+     *                 delivers; may drop it once closed
      */
     public synchronized void start(ExchangeAdapter adapter, Coverage coverage, Executor loop) {
         if (thread != null || closed) {
@@ -129,7 +128,7 @@ public final class WarmUp implements AutoCloseable {
         this.coverage = requireNonNull(coverage, "coverage");
         this.loop = requireNonNull(loop, "loop");
         candles = new PastCandles(adapter, clock, timing.retryMin(), timing.retryMax());
-        thread = Thread.ofPlatform().name("warm-up").daemon().start(this::run);
+        thread = Thread.ofPlatform().name("warm-up-" + exchange).daemon().start(this::run);
     }
 
     /** How many pairs are evaluated. */
@@ -148,7 +147,7 @@ public final class WarmUp implements AutoCloseable {
                     lookForPairs();
                 } catch (RuntimeException | Error e) {
                     // The next round goes on where this one stopped.
-                    log.error("The warm-up failed, trying again", e);
+                    log.error("The warm-up of {} failed, trying again", exchange, e);
                     Thread.sleep(timing.retryMin());
                 }
             }
@@ -173,8 +172,8 @@ public final class WarmUp implements AutoCloseable {
                 blocks += handOver(persistently("read price history", () -> read(barSeconds, hour)));
             }
         }
-        log.info("Read {} blocks of price history with {} pairs in {} ms", blocks, known.pairs(),
-                (System.nanoTime() - startedAt) / 1_000_000);
+        log.info("Read {} blocks of price history with {} pairs of {} in {} ms", blocks, known.pairs(),
+                exchange, (System.nanoTime() - startedAt) / 1_000_000);
     }
 
     private List<BarChunk> read(int barSeconds, Instant hour) {
@@ -182,7 +181,7 @@ public final class WarmUp implements AutoCloseable {
             return store.read(exchange, barSeconds, hour, hour.plusMillis(HOUR_MS));
         } catch (IllegalArgumentException e) {
             // It will not get better. The exchange has what is missing now.
-            log.warn("Cannot read the {} s bars of {}: {}", barSeconds, hour, Failures.describe(e));
+            log.warn("Cannot read the {} s bars of {} of {}: {}", barSeconds, exchange, hour, Failures.describe(e));
             return List.of();
         }
     }
@@ -300,12 +299,24 @@ public final class WarmUp implements AutoCloseable {
     }
 
     private void begin() throws InterruptedException {
-        List<TrackedEvent> resumed = persistently("take over publishing", takeover);
-        // Nothing may come between this and the resuming: what the store holds is ours to change now.
-        started = true;
         Map<Instrument, OptionalLong> pairs = Map.copyOf(prepared);
-        evaluate(pairs, () -> target.start(resumed, pairs));
-        log.info("Warmed up: {} pairs are ready, {} of them new", pairs.size(),
+        persistently("take over publishing", () -> {
+            sharedStart.begin(exchange, resumed -> {
+                // Nothing may come between the takeover and the resuming: what the store holds is ours
+                // to change now.
+                started = true;
+                try {
+                    evaluate(pairs, () -> target.start(exchange, resumed, pairs));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            return null;
+        });
+        if (Thread.interrupted()) {
+            throw new InterruptedException("closed");
+        }
+        log.info("Warmed up: {} pairs of {} are ready, {} of them new", pairs.size(), exchange,
                 pairs.values().stream().filter(OptionalLong::isPresent).count());
     }
 
@@ -345,11 +356,15 @@ public final class WarmUp implements AutoCloseable {
         }
     }
 
+    private interface Work<T> {
+        T run() throws InterruptedException;
+    }
+
     /** Again and again while the database fails. */
-    private <T> T persistently(String what, Supplier<T> work) throws InterruptedException {
+    private <T> T persistently(String what, Work<T> work) throws InterruptedException {
         for (int failures = 1; ; failures++) {
             try {
-                T result = work.get();
+                T result = work.run();
                 if (failures > 1) {
                     log.info("Could {} at last", what);
                 }

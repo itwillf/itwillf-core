@@ -41,7 +41,11 @@ public final class Trading {
     }
 
     public static Instrument pair(String base, String quote) {
-        return new Instrument(EXCHANGE, base + quote, base, quote);
+        return pair(EXCHANGE, base, quote);
+    }
+
+    public static Instrument pair(String exchange, String base, String quote) {
+        return new Instrument(exchange, base + quote, base, quote);
     }
 
     /** @param volume in the quote currency, in a usual second */
@@ -52,6 +56,10 @@ public final class Trading {
     public Trading add(Instrument pair, double price, double volume, double noise) {
         streams.put(pair, new Stream(pair, price, volume, noise / Math.sqrt(10)));
         return this;
+    }
+
+    public void remove(Instrument pair) {
+        streams.remove(pair);
     }
 
     /** In the order in which they were added. That of Set.copyOf is another one in every run. */
@@ -101,8 +109,12 @@ public final class Trading {
         return trades;
     }
 
-    /** 10 s bars of these pairs for the minutes before now, as usual as the trades to come. */
+    /**
+     * 10 s bars of these pairs, which are of one exchange, for the minutes before now, as usual as
+     * the trades to come.
+     */
     public List<BarChunk> history(Collection<Instrument> pairs, int minutes) {
+        String exchange = pairs.iterator().next().exchange();
         List<Map<Instrument, Bar[]>> blocks = new ArrayList<>();
         for (int i = 0; i < minutes; i++) {
             blocks.add(new HashMap<>());
@@ -122,7 +134,7 @@ public final class Trading {
         }
         List<BarChunk> chunks = new ArrayList<>();
         for (int i = minutes - 1; i >= 0; i--) {
-            chunks.add(new BarChunk(EXCHANGE, 10, nowMs - (i + 1) * 60_000L, blocks.get(i)));
+            chunks.add(new BarChunk(exchange, 10, nowMs - (i + 1) * 60_000L, blocks.get(i)));
         }
         return chunks;
     }
@@ -182,7 +194,7 @@ public final class Trading {
         }
 
         private Trade trade(double at, double size, Side side, long offsetMs) {
-            return new Trade(EXCHANGE, pair.symbol(), at, size / at, side, nowMs + offsetMs, ++lastId);
+            return new Trade(pair.exchange(), pair.symbol(), at, size / at, side, nowMs + offsetMs, ++lastId);
         }
     }
 }

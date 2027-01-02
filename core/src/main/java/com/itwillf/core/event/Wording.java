@@ -19,4 +19,10 @@ final class Wording {
             case NONE -> "🔹 Unusual volume on " + coin;
         };
     }
+
+    /** The same about a coin whose name has changed. */
+    static String renamed(String headline, String before, String now) {
+        return headline.endsWith(before)
+                ? headline.substring(0, headline.length() - before.length()) + now : headline;
+    }
 }

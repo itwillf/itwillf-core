@@ -18,7 +18,7 @@ class EventTest {
     private static Event event(String coin, double priceChangePct, double strength, List<Venue> venues) {
         return new Event(
                 new UUID(0, 1), 0, coin, Level.MOVE, Phase.BUILDING, Direction.UP,
-                "headline", T0, T0, null, T0, null, null,
+                "headline", T0, T0, null, T0, null, null, 0.05, 0.059,
                 priceChangePct, 18.0, null, 300, null, strength,
                 venues, null, "https://example.com/chart", null, false);
     }

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.itwillf.adapters.testing.FakeBinance;
+import com.itwillf.core.coin.CoinLink;
 import com.itwillf.core.event.Event;
 import com.itwillf.core.event.EventMemory;
 import com.itwillf.core.event.Level;
@@ -23,6 +24,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,7 +46,7 @@ class EventPublisherTest {
 
     @BeforeEach
     void create() {
-        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), new PageFeed(store));
+        publisher = new EventPublisher(new Takeover(store, Set.of("binance"), Clock.systemUTC()), new PageFeed(store));
         publisher.start(Optional::empty);
     }
 
@@ -72,7 +74,7 @@ class EventPublisherTest {
         assertEquals(Phase.PEAKING, stored.phase());
         assertEquals(START.plusSeconds(101), stored.updatedAt());
         assertEquals(1, stored.revision());
-        assertEquals(1, store.resumable("binance", START).size());
+        assertEquals(1, store.resumable(START).size());
         FakeBinance.await("good news", () -> output.getAll().contains("Publishing events again"));
         assertEquals(1, count(output, "Cannot publish"));
         // Not the address. Testcontainers and Flyway name it as well, but only in tests.
@@ -124,7 +126,7 @@ class EventPublisherTest {
     private void assertOneLineEach(CapturedOutput output, String table, String bad, String good, Doing meanwhile)
             throws Exception {
         publisher.close();
-        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), new PageFeed(store),
+        publisher = new EventPublisher(new Takeover(store, Set.of("binance"), Clock.systemUTC()), new PageFeed(store),
                 Duration.ofMillis(50));
         execute("create function refuse() returns trigger language plpgsql as"
                 + " $$ begin raise exception 'made up' using errcode = '53100'; end $$");
@@ -179,7 +181,7 @@ class EventPublisherTest {
 
     private void assertOnlyThisOneIsDropped(TrackedEvent bad, CapturedOutput output) {
         publisher.close();
-        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), new PageFeed(store),
+        publisher = new EventPublisher(new Takeover(store, Set.of("binance"), Clock.systemUTC()), new PageFeed(store),
                 Duration.ofSeconds(30));
         // All in one batch, and the bad one in the middle.
         for (int i = 0; i < 10; i++) {
@@ -210,7 +212,7 @@ class EventPublisherTest {
     @Test
     void aHeartbeatThatFailsHoldsUpNoEvent(CapturedOutput output) {
         publisher.close();
-        publisher = new EventPublisher(new Takeover("binance", store, Clock.systemUTC()), new PageFeed(store),
+        publisher = new EventPublisher(new Takeover(store, Set.of("binance"), Clock.systemUTC()), new PageFeed(store),
                 Duration.ofMillis(50));
         publisher.start(() -> {
             throw new IllegalStateException("made up by the test");
@@ -220,6 +222,60 @@ class EventPublisherTest {
         publisher.changed(event(A, "ABC", Level.MOVE, Phase.BUILDING, 0));
 
         FakeBinance.await("the event", () -> !store.latest(1).isEmpty());
+    }
+
+    @Test
+    void linksWaitForTheDatabase(CapturedOutput output) throws InterruptedException {
+        publisher.joined(link("ABC"));
+        publisher.joined(link("ABC"));
+        Thread.sleep(500);
+        assertEquals(List.of(), store.coinLinks(), "it has not taken over");
+
+        publisher.begin();
+        FakeBinance.await("the link", () -> store.coinLinks().equals(List.of(link("ABC"))));
+        TestDatabase.cutOff(url);
+        publisher.joined(link("X\nZ"));
+        FakeBinance.await("failure", () -> output.getAll().contains("Cannot store which coins are the same"));
+        TestDatabase.restore(url);
+
+        FakeBinance.await("both links", () -> store.coinLinks().size() == 2);
+        FakeBinance.await("good news", () -> output.getAll().contains("Storing which coins are the same again"));
+        assertEquals(1, count(output, "ABC is the same coin on binance and bybit"));
+        assertEquals(1, count(output, "X?Z is the same coin on binance and bybit"));
+    }
+
+    @Test
+    void whatIsStoredAlreadyIsNotStoredAgain() {
+        store.claim().link(link("ABC"));
+        CoinLink later = new CoinLink("ABC", "binance", "bybit", START.plusSeconds(600), 2, 2);
+        publisher.joined(later);
+        publisher.joined(link("XYZ"));
+
+        assertEquals(List.of(link("ABC")), publisher.begin().links());
+        FakeBinance.await("the new link", () -> store.coinLinks().size() == 2);
+        assertEquals(List.of(link("ABC"), link("XYZ")), store.coinLinks());
+    }
+
+    @Test
+    void warnsOnceIfTooManyLinksWait(CapturedOutput output) {
+        for (int i = 0; i < 10_003; i++) {
+            publisher.joined(link("C" + i));
+        }
+        assertEquals(1, count(output, "Too many joined coins wait"));
+        assertEquals(0, count(output, "C10000 is the same coin"));
+    }
+
+    /** PostgreSQL stores no zero characters. */
+    @Test
+    void aLinkThatTheDatabaseRejectsHarmsNoOther(CapturedOutput output) {
+        publisher.joined(link("A\u0000C"));
+        publisher.joined(link("XYZ"));
+        publisher.changed(event(A, "ABC", Level.MOVE, Phase.BUILDING, 0));
+        publisher.begin();
+
+        FakeBinance.await("the good link", () -> store.coinLinks().equals(List.of(link("XYZ"))));
+        FakeBinance.await("the event", () -> store.latest(1).size() == 1);
+        assertEquals(1, count(output, "Cannot store that A?C is one coin"));
     }
 
     @Test
@@ -275,7 +331,12 @@ class EventPublisherTest {
     static TrackedEvent event(UUID id, String coin, Level level, Phase phase, int updatedAfter) {
         return new TrackedEvent(EventSamples.pump(id, coin, level, phase, START, START.plusSeconds(updatedAfter)),
                 new EventMemory("ABCUSDT", Map.of("ABCUSDT", 1.0), 1.2, 0, 1_000, 2_000,
-                        EventMemory.NOT_INTERRUPTED, Map.of(), 1, 2, EventMemory.NOT_PAST_START, null, null, false));
+                        EventMemory.NOT_INTERRUPTED, Map.of(), 1, 2, EventMemory.NOT_PAST_START, null, null, false,
+                        null, null));
+    }
+
+    private static CoinLink link(String ticker) {
+        return new CoinLink(ticker, "binance", "bybit", START, 1.5, 1.49);
     }
 
     private Event stored(UUID id) {

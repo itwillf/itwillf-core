@@ -2,6 +2,7 @@ package com.itwillf.scanner.detect;
 
 import static java.util.Objects.requireNonNull;
 
+import com.itwillf.core.coin.CoinLink;
 import com.itwillf.core.event.Event;
 import com.itwillf.core.event.Level;
 import com.itwillf.core.event.TrackedEvent;
@@ -22,9 +23,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Publishes events and heartbeats on a thread of its own. Holds the newest state of each event that
- * changed, so that an outage of the database costs memory for events, not for their changes. Also
- * keeps the page feed up to date, from the database, so that the page shows only what is stored.
+ * Publishes events, joined coins and heartbeats on a thread of its own. Holds the newest state of
+ * each event that changed, so that an outage of the database costs memory for events, not for their
+ * changes. Also keeps the page feed up to date, from the database, so that the page shows only what
+ * is stored.
  */
 public final class EventPublisher implements AutoCloseable {
 
@@ -37,6 +39,10 @@ public final class EventPublisher implements AutoCloseable {
     private static final Duration BEAT_INTERVAL = Duration.ofSeconds(10);
     /** In one transaction. */
     private static final int MAX_BATCH = 200;
+    /** Of the joined coins that wait. More than two exchanges can have in common. */
+    private static final int MAX_LINKS = 10_000;
+    /** Stored in a row, each in a transaction of its own, before it is the turn of the events again. */
+    private static final int MAX_LINK_BATCH = 20;
     private static final Duration CLOSE_LIMIT = Duration.ofSeconds(3);
 
     /** How often a scanner that does not publish looks at what the other one does. */
@@ -50,6 +56,8 @@ public final class EventPublisher implements AutoCloseable {
     private Supplier<Optional<ScannerStatus>> heartbeat;
     private long nextBeatAt = System.nanoTime();
     private final Outage publishing = new Outage("Cannot publish events", "Publishing events again");
+    private final Outage linking = new Outage("Cannot store which coins are the same",
+            "Storing which coins are the same again");
     private final Outage beating = new Outage("Cannot send heartbeats", "Sending heartbeats again");
     private final Outage feeding = new Outage("Cannot read the events for the page", "Reading the events for the page again");
     /** Whether anything was written that the feed has not read. */
@@ -61,10 +69,22 @@ public final class EventPublisher implements AutoCloseable {
     // Guarded by lock.
     private final Object lock = new Object();
     private final Map<UUID, TrackedEvent> waiting = new LinkedHashMap<>();
+    /** Joined coins that are not stored, or were joined before it was known what is. */
+    private final Map<LinkKey, CoinLink> links = new LinkedHashMap<>();
+    /** Whether there were too many of them, so that it is logged once. */
+    private boolean droppedLinks;
     /** The events that are not over, published or not. */
     private final Map<UUID, Level> open = new HashMap<>();
     private Thread thread;
     private boolean closing;
+
+    /** What the store has once. */
+    private record LinkKey(String ticker, String exchange, String otherExchange) {
+
+        static LinkKey of(CoinLink link) {
+            return new LinkKey(link.ticker(), link.exchange(), link.otherExchange());
+        }
+    }
 
     public EventPublisher(Takeover takeover, PageFeed feed) {
         this(takeover, feed, BEAT_INTERVAL);
@@ -87,14 +107,41 @@ public final class EventPublisher implements AutoCloseable {
         }
     }
 
-    /** Publishes from now on. Returns the stored events to go on with. */
-    public List<TrackedEvent> begin() {
-        List<TrackedEvent> events = takeover.start();
+    /** Publishes from now on. Returns what is stored to go on with. */
+    public Resumed begin() {
+        Resumed resumed = takeover.start();
         synchronized (lock) {
-            events.stream().map(TrackedEvent::event).filter(event -> event.endReason() == null)
+            resumed.events().stream().map(TrackedEvent::event).filter(event -> event.endReason() == null)
                     .forEach(event -> open.put(event.id(), event.level()));
         }
-        return events;
+        return resumed;
+    }
+
+    /**
+     * Never waits for the database. May be called before {@link #begin}: it is held until then. Storing
+     * one that is stored already changes nothing.
+     */
+    public void joined(CoinLink link) {
+        boolean isNew = false;
+        boolean isFirstDropped = false;
+        synchronized (lock) {
+            LinkKey key = LinkKey.of(link);
+            if (links.size() < MAX_LINKS) {
+                isNew = links.putIfAbsent(key, link) == null;
+            } else if (!links.containsKey(key)) {
+                isFirstDropped = !droppedLinks;
+                droppedLinks = true;
+            }
+            lock.notifyAll();
+        }
+        if (isFirstDropped) {
+            // Prices decide again after the next start.
+            log.warn("Too many joined coins wait to be stored; going on without those above {}", MAX_LINKS);
+        }
+        if (isNew) {
+            log.info("{} is the same coin on {} and {}", Failures.printable(link.ticker()), link.exchange(),
+                    link.otherExchange());
+        }
     }
 
     /** Never waits for the database. */
@@ -141,9 +188,10 @@ public final class EventPublisher implements AutoCloseable {
             while (awaitWork()) {
                 // Each on its own: what is wrong with one must not hold up the other.
                 boolean published = attempt(this::publish, publishing);
+                boolean linked = attempt(this::storeLinks, linking);
                 boolean beaten = attempt(this::beatIfDue, beating);
                 boolean fed = attempt(this::feedIfDue, feeding);
-                Thread.sleep(published && beaten && fed ? INTERVAL_MS : RETRY_MS);
+                Thread.sleep(published && linked && beaten && fed ? INTERVAL_MS : RETRY_MS);
             }
         } catch (InterruptedException e) {
             // Closed, and out of time.
@@ -169,7 +217,7 @@ public final class EventPublisher implements AutoCloseable {
     private boolean awaitWork() throws InterruptedException {
         synchronized (lock) {
             while (true) {
-                boolean publishable = takeover.isPublishing() && !waiting.isEmpty();
+                boolean publishable = takeover.isPublishing() && (!waiting.isEmpty() || !links.isEmpty());
                 if (closing || publishable) {
                     return publishable;
                 }
@@ -229,6 +277,34 @@ public final class EventPublisher implements AutoCloseable {
         if (written) {
             wrote = true;
             published(batch);
+        }
+        return written;
+    }
+
+    /** Returns whether any was written. */
+    private boolean storeLinks() {
+        List<CoinLink> batch;
+        synchronized (lock) {
+            batch = links.values().stream().limit(MAX_LINK_BATCH).toList();
+        }
+        boolean written = false;
+        for (CoinLink link : batch) {
+            try {
+                if (!takeover.write(publisher -> publisher.link(link))) {
+                    return written;
+                }
+                written = true;
+            } catch (RuntimeException e) {
+                if (isOutage(e)) {
+                    throw e;
+                }
+                // It would fail again. Without it, prices decide again after the next start.
+                log.warn("Cannot store that {} is one coin, going on without it: {}",
+                        Failures.printable(link.ticker()), Failures.describe(e));
+            }
+            synchronized (lock) {
+                links.remove(LinkKey.of(link));
+            }
         }
         return written;
     }
@@ -352,6 +428,10 @@ public final class EventPublisher implements AutoCloseable {
             Thread.currentThread().interrupt();
         }
         running.interrupt();
-        log.warn("Closing with {} events not published", waiting());
+        int linksLeft;
+        synchronized (lock) {
+            linksLeft = links.size();
+        }
+        log.warn("Closing with {} events not published and {} joined coins not stored", waiting(), linksLeft);
     }
 }

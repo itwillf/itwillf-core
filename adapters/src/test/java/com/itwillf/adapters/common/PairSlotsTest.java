@@ -1,4 +1,4 @@
-package com.itwillf.adapters.binance;
+package com.itwillf.adapters.common;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;

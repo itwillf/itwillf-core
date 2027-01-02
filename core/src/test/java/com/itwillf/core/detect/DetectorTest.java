@@ -9,11 +9,15 @@ import static com.itwillf.core.detect.TradingFloor.coin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.itwillf.core.coin.Quote;
+import com.itwillf.core.detect.CoinTable.Rename;
 import com.itwillf.core.detect.DetectionSettings.Window;
 import com.itwillf.core.market.Bar;
 import com.itwillf.core.market.BarChunk;
+import com.itwillf.core.market.ClosedSecond;
 import com.itwillf.core.market.Instrument;
 import java.util.ArrayList;
 import java.util.List;
@@ -33,6 +37,62 @@ class DetectorTest {
 
     private final TradingFloor floor = new TradingFloor();
     private final Trading trading = floor.trading;
+
+    @Test
+    void aTickerCostsWhatItsLargestKnownPairSays() {
+        Instrument small = pair("1000CAT", "USDC");
+        Instrument large = pair("1000CAT", "USDT");
+        Instrument old = pair("OLD", "USDT");
+        Instrument renamed = pair("OLDER", "USDT");
+        Set<Instrument> all = Set.of(small, large, old, renamed);
+        Detector detector = new Detector(TestSettings.DEFAULT, new CoinTable(
+                Set.of("USDT", "USDC"), Set.of(), Set.of(), Map.of(), Map.of(
+                        "1000CAT", new Rename("CAT", 1_000), "OLDER", new Rename("OLD", 1))), null);
+        long second = Trading.START;
+        detector.closed(new ClosedSecond("binance", 0, second, all, Map.of(
+                small, bar(7, 1), large, bar(8, 5), old, bar(1, 1), renamed, bar(1, 1)), Set.of()));
+        detector.closed(new ClosedSecond("binance", 0, second + 1_000, all, Map.of(), Set.of()));
+
+        Map<String, Quote> quotes = detector.quotes();
+        assertEquals(Set.of("CAT", "OLD"), quotes.keySet());
+        assertEquals(new Quote(0.008, second), quotes.get("CAT"));
+        assertTrue(Double.isNaN(quotes.get("OLD").price()));
+        assertEquals(Set.of("OLD"), detector.sharedTickers());
+
+        detector.closed(new ClosedSecond("binance", 0, second + 2_000, all, Map.of(),
+                Set.of(large)));
+        assertEquals(new Quote(0.007, second), detector.quotes().get("CAT"));
+    }
+
+    @Test
+    void aMoveCanBeDetectedOnceTheShortestWindowIsWhole() {
+        Prices prices = floor.detector.prices();
+        floor.run(60);
+        assertFalse(prices.isEvaluated(COIN) || prices.canDetect(COIN), "not ready");
+
+        floor.open();
+        assertTrue(prices.isEvaluated(COIN) && prices.canDetect(COIN));
+
+        floor.unknown.add(COIN);
+        floor.run(1);
+        floor.unknown.clear();
+        floor.run(9);
+        assertTrue(prices.isEvaluated(COIN));
+        assertFalse(prices.canDetect(COIN), "a second is missing");
+        floor.run(1);
+        assertTrue(prices.canDetect(COIN));
+
+        trading.add(NEW, 1, VOLUME);
+        floor.ready(Set.of(NEW));
+        floor.run(20);
+        assertTrue(prices.isEvaluated(NEW));
+        assertFalse(prices.canDetect(NEW), "nothing is normal for it");
+        assertFalse(prices.isEvaluated(pair("NONE", "USDT")));
+    }
+
+    private static Bar bar(double price, double volume) {
+        return new Bar(price, price, price, price, volume, volume, 1);
+    }
 
     @Test
     void quietMarketDetectsNothing() {
@@ -215,7 +275,7 @@ class DetectorTest {
         TradingFloor own = new TradingFloor(new DetectionSettings(windows, usual.minDayVolumeUsd(),
                 usual.minWindowVolumeUsd(), usual.minWindowTrades(), usual.minVolumeMultiple(),
                 usual.volumeFloor(), usual.volumeFactor(), usual.confirmSeconds(), usual.pageBar(),
-                usual.alertBar(), usual.busyPeriods()));
+                usual.alertBar(), usual.secondExchangeBonus(), usual.busyPeriods()));
         own.open();
         for (Instrument pair : List.of(BTC, ETH, COIN)) {
             own.trading.move(pair, 0.04, 10);
@@ -276,6 +336,97 @@ class DetectorTest {
 
         IntStream.rangeClosed(1, 8).forEach(i -> trading.move(stock(i), 0.03, 60));
         assertEquals(List.of(), onThePage(floor.run(400)));
+    }
+
+    @Test
+    void stocksOfAnotherExchange() {
+        TradingFloor other = floorWithStocks(10, null);
+        TradingFloor few = floorWithStocks(3, other);
+
+        moveStocks(other, 10);
+        moveStocks(few, 3);
+        assertEquals(List.of(), onThePage(runBoth(other, few, 400)));
+
+        moveStocks(other, 10);
+        moveStocks(few, 3);
+        few.trading.move(stock(3), 0.08, 60);
+        assertEquals(Set.of(stock(3)), pairs(onThePage(runBoth(other, few, 400))));
+
+        // The other one is silent for 5 s, so nobody can tell what stocks do.
+        few.run(5);
+        few.trading.move(stock(3), 0.08, 60);
+        assertEquals(List.of(), few.run(60));
+    }
+
+    /** Its first seconds may come after the others have begun, as after a deploy. */
+    @Test
+    void stocksWaitForTheOtherExchangeToBeReady() {
+        TradingFloor other = new TradingFloor();
+        TradingFloor few = floorWithStocks(3, other);
+
+        moveStocks(few, 3);
+
+        assertEquals(List.of(), few.run(400));
+    }
+
+    @Test
+    void stocksOfAnotherExchangeThatIsAheadAreOfTheSameSecond() {
+        TradingFloor other = floorWithStocks(10, null);
+        TradingFloor few = floorWithStocks(3, other);
+        other.run(20);
+
+        IntStream.rangeClosed(1, 10).forEach(i -> other.trading.move(stock(i), 0.05, 1));
+        other.run(1);
+        few.run(20);
+        IntStream.rangeClosed(1, 3).forEach(i -> few.trading.move(stock(i), 0.05, 1));
+
+        assertEquals(List.of(), onThePage(runBoth(other, few, 400)));
+    }
+
+    @Test
+    void enoughStocksOfItsOwn() {
+        TradingFloor silent = floorWithStocks(10, null);
+        TradingFloor enough = floorWithStocks(5, silent);
+        enough.run(60);
+
+        moveStocks(enough, 5);
+        assertEquals(List.of(), onThePage(enough.run(400)));
+
+        moveStocks(enough, 5);
+        enough.trading.move(stock(3), 0.08, 60);
+        assertEquals(Set.of(stock(3)), pairs(onThePage(enough.run(400))));
+    }
+
+    @Test
+    void theOtherExchangeMustHaveTheSameWindows() {
+        DetectionSettings shorter = DetectorMinimumsTest.with(
+                TestSettings.DEFAULT.windows().getFirst(), 250_000, 25_000, 2);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> new TradingFloor(shorter, floor.detector));
+    }
+
+    /** @param other whose stocks these are compared with if they are too few; or null */
+    private static TradingFloor floorWithStocks(int count, TradingFloor other) {
+        TradingFloor floor = new TradingFloor(TestSettings.DEFAULT,
+                other == null ? null : other.detector);
+        IntStream.rangeClosed(1, count)
+                .forEach(i -> floor.trading.add(stock(i), 100, 5 * VOLUME));
+        return floor.open();
+    }
+
+    private static void moveStocks(TradingFloor floor, int count) {
+        IntStream.rangeClosed(1, count).forEach(i -> floor.trading.move(stock(i), 0.03, 60));
+    }
+
+    /** What the second one finds. */
+    private static List<Detection> runBoth(TradingFloor other, TradingFloor floor, int seconds) {
+        List<Detection> found = new ArrayList<>();
+        for (int i = 0; i < seconds; i++) {
+            other.run(1);
+            found.addAll(floor.run(1));
+        }
+        return found;
     }
 
     /** It belongs to the market until the next survey, and so do its normals. */
@@ -341,7 +492,9 @@ class DetectorTest {
 
     @Test
     void newListing() {
+        assertFalse(floor.detector.prices().isNew(NEW.base()));
         floor.open();
+        assertTrue(floor.detector.prices().isNew(NEW.base()));
         long listedAtMs = trading.nowMs() + 90_000;
         trading.add(NEW, 1, 10 * VOLUME);
         floor.detector.ready(Map.of(NEW, OptionalLong.of(listedAtMs)));
@@ -358,6 +511,8 @@ class DetectorTest {
         trading.move(NEW, 0.2, 10);
         List<Detection> found = floor.run(20);
 
+        assertTrue(floor.detector.prices().isNew(NEW.base()));
+        assertFalse(floor.detector.prices().isNew(COIN.base()));
         assertEquals(Set.of(NEW), pairs(found));
         assertTrue(found.getFirst().strength() >= TestSettings.DEFAULT.pageBar());
         for (Detection detection : found) {
@@ -514,6 +669,8 @@ class DetectorTest {
         assertEquals(Set.of(lira), prices.pairsOf("USDT/TRY"));
         assertEquals(Set.of(), prices.pairsOf("USDT"));
         // Volumes are in dollars all the same.
+        assertEquals(prices.dayVolume(lira) / prices.dayVolume(inLira), 20, 1);
+        assertTrue(prices.dayVolume(lira) < 100 * VOLUME * 87_000 * 1.1);
         long nowMs = trading.nowMs();
         assertEquals(100 * VOLUME * 60 / 1.05, prices.volume(lira, nowMs - 60_000, nowMs), 1e6);
     }

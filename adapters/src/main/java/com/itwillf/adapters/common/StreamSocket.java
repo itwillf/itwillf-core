@@ -1,4 +1,4 @@
-package com.itwillf.adapters.binance;
+package com.itwillf.adapters.common;
 
 import com.itwillf.core.market.SecondBars;
 import com.itwillf.core.market.Trade;
@@ -24,10 +24,11 @@ import java.util.concurrent.CompletionStage;
  * One WebSocket and its subscriptions. Fails when it closes, stays silent, or leaves a request
  * without an answer, and is then of no more use. It does not rely on being told of the end: if a
  * connection breaks off during a pause in reading, the JDK loses that event. So it sends a ping
- * when nothing has come for a while, and fails if nothing follows. Every method except the callbacks of
+ * when nothing has come for a while, and fails if nothing follows. If the exchange wants pings from
+ * busy connections too, it sends those as well. Every method except the callbacks of
  * {@link WebSocket.Listener} is called in a turn, and the owner is called in one.
  */
-final class BinanceSocket implements WebSocket.Listener {
+final class StreamSocket implements WebSocket.Listener {
 
     /**
      * The longest pause in reading once we have caught up. Waiting for a message costs many times
@@ -38,42 +39,53 @@ final class BinanceSocket implements WebSocket.Listener {
     private static final Duration MAX_PAUSE = Duration.ofMillis(100);
     /**
      * About how many messages may collect in a pause. 100 trades are 23 KB, which always fits the
-     * receive buffer. If it filled up, Binance would have to wait and we would fall behind.
+     * receive buffer. If it filled up, the exchange would have to wait and we would fall behind.
      */
     private static final int COLLECTED = 100;
+    /** A longer text counts as several messages: it may hold a thousand trades. */
+    private static final int MESSAGE_CHARS = 230;
     /** A message that took longer than this to come was not there yet when it was asked for. */
     private static final long NOTICEABLE_NANOS = 20_000;
     /**
      * Where {@link #emptiness} means that we have caught up. The JDK hands over a long backlog
      * in pieces of 16 KB, about 70 trades, and there is a wait before each piece. So one wait does
-     * not count, but two do that are up to four messages apart.
+     * not count, but two do that are up to four messages apart. A piece of a longer message makes
+     * up for the wait before it by its size.
      */
     private static final int EMPTY = 8;
     private static final int WAITED = 6;
 
     /** What the socket tells its owner. Nothing after {@link #discard}. */
     interface Owner {
-        void opened(BinanceSocket socket);
+        void opened(StreamSocket socket);
 
         /** A subscription to these symbols, all sent in one message, was accepted or refused. */
-        void answered(BinanceSocket socket, List<String> symbols, boolean accepted);
+        void answered(StreamSocket socket, List<String> symbols, boolean accepted);
 
         /**
-         * A trade of a pair whose subscription was accepted. {@code receivedMs}, here and below, is
-         * when the message was read, which can be a few hundred ms after it arrived.
+         * Trades of a pair whose subscription was accepted, oldest first and at least one.
+         * {@code receivedMs}, here and below, is when the message was read, which can be a few
+         * hundred ms after it arrived.
          */
-        void traded(BinanceSocket socket, Subscription subscription, Trade trade, long receivedMs);
+        void traded(StreamSocket socket, Subscription subscription, List<Trade> trades, long receivedMs);
 
         /** Any other message, pings included. */
-        void alive(BinanceSocket socket, long receivedMs);
+        void alive(StreamSocket socket, long receivedMs);
 
-        void unreadable(BinanceSocket socket, String text, IOException why);
+        void unreadable(StreamSocket socket, String text, IOException why);
 
-        /** Binance is about to close this connection. */
-        void leaving(BinanceSocket socket);
+        /**
+         * Trades of these pairs may have been in an unreadable message, and no id will show it. From
+         * now on their subscriptions are complete again. {@code beforeMs} is when the message before
+         * was read.
+         */
+        void missed(StreamSocket socket, List<String> symbols, long beforeMs);
+
+        /** The exchange is about to close this connection. */
+        void leaving(StreamSocket socket);
 
         /** The socket has discarded itself. */
-        void failed(BinanceSocket socket, String why);
+        void failed(StreamSocket socket, String why);
     }
 
     static final class Subscription {
@@ -109,9 +121,12 @@ final class BinanceSocket implements WebSocket.Listener {
 
     private final Owner owner;
     private final Turns turns;
+    private final Protocol protocol;
     private final Duration silence;
     private final Duration quiet;
     private final Duration answer;
+    /** Null: never. */
+    private final Duration keepAlive;
     private final Duration messageInterval;
 
     private final Map<String, Subscription> subscriptions = new HashMap<>();
@@ -130,6 +145,8 @@ final class BinanceSocket implements WebSocket.Listener {
     private boolean sending;
     private long lastRequestId;
     private long lastPingToken;
+    /** The token of the last ping that has left the outbox. */
+    private long lastPingSent;
     /** Null until it is open. */
     private Long openedNanos;
     /** Null until {@link #whenLasted} is called. */
@@ -151,7 +168,7 @@ final class BinanceSocket implements WebSocket.Listener {
     private Long probeSentAt;
 
     // Only used by the callbacks, which come one at a time.
-    /** Messages since the last pause began, and when that was. */
+    /** Messages since the last pause began, long ones counted by their size, and when that was. */
     private int messages;
     private long pausedAtNanos = System.nanoTime();
     private long arrivedNanos;
@@ -162,12 +179,14 @@ final class BinanceSocket implements WebSocket.Listener {
     private int emptiness;
     private boolean paused = true;
 
-    BinanceSocket(Owner owner, Turns turns, BinanceSettings settings) {
+    StreamSocket(Owner owner, Turns turns, Protocol protocol, StreamSettings settings) {
         this.owner = owner;
         this.turns = turns;
+        this.protocol = protocol;
         this.silence = settings.silence();
         this.quiet = settings.quiet();
         this.answer = settings.answer();
+        this.keepAlive = settings.keepAlive();
         this.messageInterval = settings.messageInterval();
     }
 
@@ -175,7 +194,7 @@ final class BinanceSocket implements WebSocket.Listener {
         quietSince = clock();
         try {
             opening = client.newWebSocketBuilder().connectTimeout(silence)
-                    .buildAsync(stream.resolve("/stream"), this);
+                    .buildAsync(protocol.endpoint(stream), this);
         } catch (RuntimeException e) {
             opening = CompletableFuture.failedFuture(e);
         }
@@ -221,7 +240,7 @@ final class BinanceSocket implements WebSocket.Listener {
     }
 
     /**
-     * Whether everything that Binance sent before this time, on the clock of
+     * Whether everything that the exchange sent before this time, on the clock of
      * {@link System#nanoTime}, is known to have arrived. The answer to a ping proves it. Other
      * messages do not, because they may have been on their way for long.
      */
@@ -322,11 +341,16 @@ final class BinanceSocket implements WebSocket.Listener {
             if (request.id == probe) {
                 probeSentAt = clock();
             }
-            sent = webSocket.sendPing(ByteBuffer.allocate(Long.BYTES).putLong(request.id).flip());
+            lastPingSent = request.id;
+            String text = protocol.ping(request.id);
+            sent = text == null
+                    ? webSocket.sendPing(ByteBuffer.allocate(Long.BYTES).putLong(request.id).flip())
+                    : webSocket.sendText(text, true);
         } else {
             unanswered.put(request.id, new Sent(request, clock()));
-            sent = webSocket.sendText(BinanceMessages.request(request.id,
-                    request.subscribe ? "SUBSCRIBE" : "UNSUBSCRIBE", request.symbols), true);
+            sent = webSocket.sendText(request.subscribe
+                    ? protocol.subscribe(request.id, request.symbols)
+                    : protocol.unsubscribe(request.id, request.symbols), true);
         }
         failOnError(sent, "could not send");
         sent.thenRun(() -> turns.later(() -> turns.after(messageInterval, () -> {
@@ -385,6 +409,13 @@ final class BinanceSocket implements WebSocket.Listener {
         turns.after(Duration.ofNanos(left).plusMillis(1), this::checkQuiet);
     }
 
+    private void keepAlive() {
+        if (!discarded) {
+            ping();
+            turns.after(keepAlive, this::keepAlive);
+        }
+    }
+
     @Override
     public void onOpen(WebSocket opened) {
         arrived();
@@ -393,6 +424,9 @@ final class BinanceSocket implements WebSocket.Listener {
             openedNanos = System.nanoTime();
             quietSince = clock();
             turns.after(quiet, this::checkQuiet);
+            if (keepAlive != null) {
+                turns.after(keepAlive, this::keepAlive);
+            }
             owner.opened(this);
         });
         if (webSocket == null) {
@@ -402,7 +436,7 @@ final class BinanceSocket implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onText(WebSocket from, CharSequence data, boolean last) {
-        arrived();
+        arrived(Math.max(1, data.length() / MESSAGE_CHARS));
         if (!last) {
             parts.append(data);
             askForNext(from);
@@ -413,10 +447,10 @@ final class BinanceSocket implements WebSocket.Listener {
             text = parts.append(text).toString();
             parts.setLength(0);
         }
-        BinanceMessage message = null;
+        StreamMessage message = null;
         IOException unreadable = null;
         try {
-            message = BinanceMessages.parse(text);
+            message = protocol.parse(text);
         } catch (IOException e) {
             unreadable = e;
         }
@@ -427,7 +461,7 @@ final class BinanceSocket implements WebSocket.Listener {
     @Override
     public CompletionStage<?> onBinary(WebSocket from, ByteBuffer data, boolean last) {
         arrived();
-        received(from, new BinanceMessage.Other(), null, null);
+        received(from, new StreamMessage.Other(), null, null);
         return null;
     }
 
@@ -435,7 +469,7 @@ final class BinanceSocket implements WebSocket.Listener {
     @Override
     public CompletionStage<?> onPing(WebSocket from, ByteBuffer data) {
         arrived();
-        received(from, new BinanceMessage.Other(), null, null);
+        received(from, new StreamMessage.Other(), null, null);
         return null;
     }
 
@@ -443,14 +477,15 @@ final class BinanceSocket implements WebSocket.Listener {
     public CompletionStage<?> onPong(WebSocket from, ByteBuffer data) {
         arrived();
         // One that answers no ping of ours is allowed, and proves nothing.
-        received(from, data.remaining() == Long.BYTES
-                ? new BinanceMessage.Pong(data.getLong()) : new BinanceMessage.Other(), null, null);
+        long token = data.remaining() == Long.BYTES ? data.getLong() : StreamMessage.Pong.NO_TOKEN;
+        received(from, token == StreamMessage.Pong.NO_TOKEN
+                ? new StreamMessage.Other() : new StreamMessage.Pong(token), null, null);
         return null;
     }
 
     @Override
     public CompletionStage<?> onClose(WebSocket from, int status, String reason) {
-        turns.take(() -> fail("closed by Binance, status " + status));
+        turns.take(() -> fail("closed by " + StreamingAdapter.nameInLogs(protocol) + ", status " + status));
         return null;
     }
 
@@ -460,28 +495,60 @@ final class BinanceSocket implements WebSocket.Listener {
     }
 
     private void ponged(long token) {
+        if (token == StreamMessage.Pong.NO_TOKEN && !unansweredPings.isEmpty()
+                && unansweredPings.firstKey() <= lastPingSent) {
+            // Pings are answered in order, so this is about the oldest.
+            token = unansweredPings.firstKey();
+        }
         Ping ping = unansweredPings.get(token);
         if (ping != null) {
             completeUntilNanos = ping.nanos;
-            // Binance may leave out the answers to earlier ones.
+            // The exchange may leave out the answers to earlier ones.
             unansweredPings.headMap(token, true).clear();
         }
     }
 
-    private void received(WebSocket from, BinanceMessage message, String text, IOException unreadable) {
+    private void received(WebSocket from, StreamMessage message, String text, IOException unreadable) {
         long receivedMs = System.currentTimeMillis();
         long receivedNanos = System.nanoTime();
         handle(from, () -> {
+            long beforeMs = heardMs;
             heardMs = receivedMs;
             quietSince = clock();
             probe = 0;
             probeSentAt = null;
             if (unreadable != null) {
                 owner.unreadable(this, text, unreadable);
+                if (!protocol.consecutiveIds()) {
+                    List<String> missed = startAgain(unreadable, receivedMs, receivedNanos);
+                    if (!missed.isEmpty()) {
+                        owner.missed(this, missed, beforeMs);
+                    }
+                }
             } else {
                 read(message, receivedMs, receivedNanos);
             }
         });
+    }
+
+    /**
+     * Makes the accepted subscriptions that the message may have been about count as accepted now.
+     * What came on them before is then no proof of anything. Returns their symbols.
+     */
+    private List<String> startAgain(IOException unreadable, long receivedMs, long receivedNanos) {
+        String symbol = unreadable instanceof UnreadableMessageException known ? known.symbol() : null;
+        List<String> symbols = new ArrayList<>();
+        for (String each : symbol == null ? List.copyOf(subscriptions.keySet()) : List.of(symbol)) {
+            if (accepted(each) != null) {
+                Subscription again = new Subscription(each);
+                again.accepted = true;
+                again.acceptedMs = receivedMs + 1; // The lost trades may be as late as the message.
+                again.acceptedNanos = receivedNanos;
+                subscriptions.put(each, again);
+                symbols.add(each);
+            }
+        }
+        return symbols;
     }
 
     /** Takes a turn, unless the socket was discarded, and then asks for the next message. */
@@ -501,18 +568,22 @@ final class BinanceSocket implements WebSocket.Listener {
         askForNext(from);
     }
 
-    /** To be called first for every message. */
     private void arrived() {
+        arrived(1);
+    }
+
+    /** To be called first for every message, or part of one. {@code size} is how many it counts as. */
+    private void arrived(int size) {
         arrivedNanos = System.nanoTime();
-        messages++;
+        messages += size;
         if (paused) {
             paused = false;
             emptiness = 0;
         } else if (arrivedNanos - askedNanos > Math.max(NOTICEABLE_NANOS, 2 * workNanos)) {
             // Compared with the work, because everything takes longer on a slow machine.
-            emptiness += WAITED;
-        } else if (emptiness > 0) {
-            emptiness--;
+            emptiness = Math.max(0, emptiness + WAITED - (size - 1));
+        } else {
+            emptiness = Math.max(0, emptiness - size);
         }
     }
 
@@ -535,23 +606,25 @@ final class BinanceSocket implements WebSocket.Listener {
         turns.afterWithoutTurn(Duration.ofNanos(pause), () -> from.request(1));
     }
 
-    private void read(BinanceMessage message, long receivedMs, long receivedNanos) {
-        if (message instanceof BinanceMessage.AggTrade(Trade trade)) {
-            Subscription subscription = subscriptions.get(trade.symbol());
+    private void read(StreamMessage message, long receivedMs, long receivedNanos) {
+        if (message instanceof StreamMessage.Trades(List<Trade> trades) && !trades.isEmpty()) {
+            Subscription subscription = subscriptions.get(trades.getFirst().symbol());
             if (subscription != null && subscription.accepted) {
-                owner.traded(this, subscription, trade, receivedMs);
+                owner.traded(this, subscription, trades, receivedMs);
                 return;
             }
             if (subscription != null) {
                 // A time far ahead is not believable, and would put off the coverage until then.
-                subscription.ignoredTradeMs = Math.max(subscription.ignoredTradeMs,
-                        Math.min(trade.timeMs(), receivedMs + SecondBars.MAX_AHEAD_MS));
+                for (Trade trade : trades) {
+                    subscription.ignoredTradeMs = Math.max(subscription.ignoredTradeMs,
+                            Math.min(trade.timeMs(), receivedMs + SecondBars.MAX_AHEAD_MS));
+                }
             }
-        } else if (message instanceof BinanceMessage.Reply(long id, boolean ok)) {
-            answered(id, ok, receivedMs, receivedNanos);
-        } else if (message instanceof BinanceMessage.Pong(long token)) {
+        } else if (message instanceof StreamMessage.Reply reply) {
+            answered(reply, receivedMs, receivedNanos);
+        } else if (message instanceof StreamMessage.Pong(long token)) {
             ponged(token);
-        } else if (message instanceof BinanceMessage.ServerShutdown && !leaving) {
+        } else if (message instanceof StreamMessage.Closing && !leaving) {
             leaving = true;
             owner.leaving(this);
         }
@@ -560,8 +633,9 @@ final class BinanceSocket implements WebSocket.Listener {
         }
     }
 
-    private void answered(long id, boolean ok, long receivedMs, long receivedNanos) {
-        if (id == BinanceMessage.Reply.NO_ID && !unanswered.isEmpty()) {
+    private void answered(StreamMessage.Reply reply, long receivedMs, long receivedNanos) {
+        long id = reply.id();
+        if (id == StreamMessage.Reply.NO_ID && !unanswered.isEmpty()) {
             // Requests are answered in order, so this is about the oldest.
             id = unanswered.keySet().iterator().next();
         }
@@ -574,7 +648,7 @@ final class BinanceSocket implements WebSocket.Listener {
             // The pair may have been unsubscribed since.
             if (subscriptions.get(subscription.symbol) == subscription) {
                 symbols.add(subscription.symbol);
-                if (ok) {
+                if (reply.ok()) {
                     subscription.accepted = true;
                     subscription.acceptedMs = receivedMs;
                     subscription.acceptedNanos = receivedNanos;
@@ -583,6 +657,6 @@ final class BinanceSocket implements WebSocket.Listener {
                 }
             }
         }
-        owner.answered(this, symbols, ok);
+        owner.answered(this, symbols, reply.ok());
     }
 }

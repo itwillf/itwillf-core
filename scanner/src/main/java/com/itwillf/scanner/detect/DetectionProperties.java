@@ -19,7 +19,7 @@ public record DetectionProperties(Map<Integer, WindowProperties> windows, Double
                                   Double minWindowVolumeUsd, Integer minWindowTrades,
                                   Double minVolumeMultiple, Double volumeFloor, Double volumeFactor,
                                   Integer confirmSeconds, Double pageBar, Double alertBar,
-                                  BusyProperties busyPeriods) {
+                                  Double secondExchangeBonus, BusyProperties busyPeriods) {
 
     static final String PREFIX = "itwillf.detection";
 
@@ -33,18 +33,21 @@ public record DetectionProperties(Map<Integer, WindowProperties> windows, Double
     /** Fails if a key is missing or the numbers make no sense. */
     public DetectionProperties {
         settings(windows, minDayVolumeUsd, minWindowVolumeUsd, minWindowTrades, minVolumeMultiple,
-                volumeFloor, volumeFactor, confirmSeconds, pageBar, alertBar, busyPeriods);
+                volumeFloor, volumeFactor, confirmSeconds, pageBar, alertBar, secondExchangeBonus,
+                busyPeriods);
     }
 
     public DetectionSettings settings() {
         return settings(windows, minDayVolumeUsd, minWindowVolumeUsd, minWindowTrades, minVolumeMultiple,
-                volumeFloor, volumeFactor, confirmSeconds, pageBar, alertBar, busyPeriods);
+                volumeFloor, volumeFactor, confirmSeconds, pageBar, alertBar, secondExchangeBonus,
+                busyPeriods);
     }
 
     private static DetectionSettings settings(
             Map<Integer, WindowProperties> windows, Double minDayVolumeUsd, Double minWindowVolumeUsd,
             Integer minWindowTrades, Double minVolumeMultiple, Double volumeFloor, Double volumeFactor,
-            Integer confirmSeconds, Double pageBar, Double alertBar, BusyProperties busy) {
+            Integer confirmSeconds, Double pageBar, Double alertBar, Double secondExchangeBonus,
+            BusyProperties busy) {
         List<Window> byLength = new TreeMap<>(required(windows, "windows")).entrySet().stream()
                 .map(window -> window(window.getKey(), window.getValue())).toList();
         required(busy, "busy-periods");
@@ -58,6 +61,7 @@ public record DetectionProperties(Map<Integer, WindowProperties> windows, Double
                 required(confirmSeconds, "confirm-seconds"),
                 required(pageBar, "page-bar"),
                 required(alertBar, "alert-bar"),
+                required(secondExchangeBonus, "second-exchange-bonus"),
                 new BusyPeriods(required(busy.alerts(), "busy-periods.alerts"),
                         required(busy.minutes(), "busy-periods.minutes"),
                         required(busy.raise(), "busy-periods.raise"),

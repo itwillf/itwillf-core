@@ -28,7 +28,9 @@ kill_timeout = "30s"
     path = "/actuator/health"
     interval = "15s"
     timeout = "5s"
-    grace_period = "60s"
+    # A start took up to 72 s with the CPU of Fly, and 168 s without saved-up CPU time
+    # (docs/load-tests/2026-12-step-2.md).
+    grace_period = "180s"
 
 # Chosen by docs/load-tests/2026-12-step-2.md.
 [[vm]]

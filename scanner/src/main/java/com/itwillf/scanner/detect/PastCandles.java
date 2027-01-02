@@ -113,8 +113,8 @@ final class PastCandles implements AutoCloseable {
             int count = failures + 1;
             if (count == MAX_FAILURES) {
                 // Not before, since the first failure may only mean that the adapter is closing.
-                log.warn("Cannot get the past of {} yet, trying again: {}",
-                        Failures.printable(pair.symbol()), Failures.describe(e));
+                log.warn("Cannot get the past of {} on {} yet, trying again: {}",
+                        Failures.printable(pair.symbol()), pair.exchange(), Failures.describe(e));
                 expected.remove(pair);
             }
             workers.schedule(() -> run(pair, count), retryDelay(retryMin, retryMax, count).toMillis(),

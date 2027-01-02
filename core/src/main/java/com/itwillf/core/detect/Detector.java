@@ -1,5 +1,6 @@
 package com.itwillf.core.detect;
 
+import com.itwillf.core.coin.Quote;
 import com.itwillf.core.detect.CoinTable.Reference;
 import com.itwillf.core.detect.DetectionSettings.Window;
 import com.itwillf.core.market.Bar;
@@ -9,6 +10,7 @@ import com.itwillf.core.market.Instrument;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
@@ -28,6 +30,7 @@ public final class Detector {
     private static final long MINUTE_MS = 60_000;
     /** More than a feed may run behind before its connection counts as lost. */
     private static final long RECENT_MS = 15_000;
+    private static final Quote NO_QUOTE = new Quote(Double.NaN, 0);
     private static final Comparator<Detection> STRONGEST_FIRST =
             Comparator.comparingDouble(Detection::strength).reversed()
                     .thenComparing(detection -> detection.pair().symbol());
@@ -51,7 +54,11 @@ public final class Detector {
     private record Connection(Set<Instrument> set, WatchedPair[] pairs) {
     }
 
-    public Detector(DetectionSettings settings, CoinTable coins) {
+    /**
+     * @param stocksFrom compares stocks with this one's if it has fewer than 5 liquid ones; or null.
+     *                   It has the same windows and runs on the same thread
+     */
+    public Detector(DetectionSettings settings, CoinTable coins, Detector stocksFrom) {
         this.settings = settings;
         this.coins = coins;
         windows = settings.windows().toArray(Window[]::new);
@@ -59,7 +66,10 @@ public final class Detector {
                 .sorted(Comparator.comparingInt((Integer i) -> windows[i].seconds()).reversed())
                 .mapToInt(Integer::intValue).toArray();
         rates = new UsdRates(coins.dollars());
-        market = new Market(windows.length);
+        if (stocksFrom != null && !stocksFrom.settings.windows().equals(settings.windows())) {
+            throw new IllegalArgumentException("the windows of the two detectors differ");
+        }
+        market = new Market(windows.length, stocksFrom == null ? null : stocksFrom.market);
         prices = new DollarPrices(pairs, rates);
         survey = new CoinSurvey(settings, pairs, rates, market, prices);
     }
@@ -90,6 +100,49 @@ public final class Detector {
     /** Follows what this detector learns. */
     public Prices prices() {
         return prices;
+    }
+
+    /**
+     * What each ticker costs, after renames, by its largest pair whose price is known. NaN if none
+     * is. All pairs are looked at, so this is not for every second.
+     */
+    public Map<String, Quote> quotes() {
+        long newestMs = pairs.values().stream().mapToLong(pair -> pair.seconds.last()).max()
+                .orElse(0) * SECOND_MS;
+        Set<String> shared = sharedTickers();
+        Map<String, Quote> quotes = new HashMap<>();
+        prices.byCoin().forEach((coin, of) -> {
+            String ticker = coins.ticker(coin);
+            quotes.put(ticker, shared.contains(ticker) ? NO_QUOTE
+                    : quote(of, coins.units(coin), newestMs));
+        });
+        return quotes;
+    }
+
+    private Quote quote(Set<Instrument> of, double units, long newestMs) {
+        return of.stream()
+                .filter(pair -> prices.price(pair) > 0
+                        && pairs.get(pair).isKnownSince(newestMs - RECENT_MS))
+                .min(Comparator.comparingDouble(prices::dayVolume).reversed()
+                        .thenComparing(Instrument::symbol))
+                .map(pair -> new Quote(prices.price(pair) / units, pairs.get(pair).lastTradedMs()))
+                .orElse(NO_QUOTE);
+    }
+
+    /**
+     * Those that several coins have after renames, as when a coin is renamed to one that is listed
+     * too. Nobody can tell which of them another exchange means, so they have no quote.
+     */
+    public Set<String> sharedTickers() {
+        Set<String> seen = new HashSet<>();
+        Set<String> shared = new HashSet<>();
+        for (String coin : prices.byCoin().keySet()) {
+            String ticker = coins.ticker(coin);
+            if (!seen.add(ticker)) {
+                shared.add(ticker);
+            }
+        }
+        return Set.copyOf(shared);
     }
 
     /**

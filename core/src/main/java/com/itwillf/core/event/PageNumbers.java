@@ -1,5 +1,6 @@
 package com.itwillf.core.event;
 
+import com.itwillf.core.coin.Listing;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
@@ -23,7 +24,8 @@ record PageNumbers(Double change, Double multiple, Double median, Double btc, Li
                 rounded(event.volumeMultiple()),
                 median != null && Math.abs(median) < FLAT_PCT ? Double.valueOf(0) : rounded(median),
                 market == null ? null : rounded(market.btcChangePct()),
-                event.venues().stream().map(Venue::pair).toList());
+                event.venues().stream()
+                        .map(venue -> Listing.key(venue.exchange(), venue.pair())).toList());
     }
 
     /** One decimal below 10, none from there on. */

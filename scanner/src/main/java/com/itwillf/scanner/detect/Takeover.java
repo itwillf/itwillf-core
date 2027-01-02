@@ -2,6 +2,8 @@ package com.itwillf.scanner.detect;
 
 import static java.util.Objects.requireNonNull;
 
+import com.itwillf.core.coin.CoinLink;
+import com.itwillf.core.event.Event;
 import com.itwillf.core.event.TrackedEvent;
 import com.itwillf.core.status.ScannerStatus;
 import com.itwillf.store.EventJson;
@@ -35,8 +37,8 @@ public final class Takeover {
     /** Events that ended within this time may still go on. */
     private static final Duration RESUMABLE = Duration.ofHours(1);
 
-    private final String exchange;
     private final EventStore store;
+    private final Set<String> exchanges;
     private final Clock clock;
 
     /** Null before the start, and while another scanner publishes. */
@@ -44,36 +46,45 @@ public final class Takeover {
     /** When this scanner found itself replaced. Null if it is not. Used by the publishing thread. */
     private Instant replacedAt;
 
-    public Takeover(String exchange, EventStore store, Clock clock) {
-        this.exchange = requireNonNull(exchange, "exchange");
+    /** @param exchanges those that this scanner watches */
+    public Takeover(EventStore store, Set<String> exchanges, Clock clock) {
         this.store = requireNonNull(store, "store");
+        this.exchanges = Set.copyOf(exchanges);
         this.clock = requireNonNull(clock, "clock");
     }
 
     /**
-     * Claims the store and returns the events to go on with. Claims first, so that nothing the
-     * other scanner still changes is lost. To be called once; again only if it failed.
+     * Claims the store and returns what to go on with. Claims first, so that nothing the other
+     * scanner still changes is lost. To be called once; again only if it failed.
      *
-     * <p>If nothing was published for more than 5 minutes, open events end. Those that are over are
-     * returned all the same: whether they may reopen depends on when they ended.
+     * <p>If nothing was published for more than 5 minutes, open events end, and in any case those that
+     * are on none of this scanner's exchanges. Those that are over are returned all the same: whether
+     * they may reopen depends on when they ended.
      */
-    List<TrackedEvent> start() {
+    Resumed start() {
         Publisher claimed = store.claim();
         // Another scanner's: this one sends none before the end of this method. Compared with the
         // time now, so that all the time that this one took to get here counts.
         Optional<Instant> heardAt = readableHeartbeat();
         Instant now = clock.instant();
         boolean goesOn = heardAt.isPresent() && Duration.between(heardAt.get(), now).compareTo(MAX_PAUSE) <= 0;
-        List<TrackedEvent> events = store.resumable(exchange, now.minus(RESUMABLE)).stream()
-                .filter(tracked -> goesOn || tracked.event().endReason() != null)
+        List<TrackedEvent> events = store.resumable(now.minus(RESUMABLE)).stream()
+                .filter(tracked -> goesOn && isWatched(tracked.event())
+                        || tracked.event().endReason() != null)
                 .toList();
         Set<UUID> known = new HashSet<>();
         events.forEach(tracked -> known.add(tracked.event().id()));
+        List<CoinLink> links = store.coinLinks();
         endLost(claimed, known);
         publisher = claimed;
         log.info("Publishing as number {}, going on with {} events; the last heartbeat was {}",
                 claimed.number(), events.size(), heardAt.map(at -> "at " + at).orElse("never"));
-        return events;
+        return new Resumed(events, links);
+    }
+
+    /** The detection drops the others, so nobody would ever end them. */
+    private boolean isWatched(Event event) {
+        return event.venues().stream().anyMatch(venue -> exchanges.contains(venue.exchange()));
     }
 
     boolean isPublishing() {
@@ -139,7 +150,7 @@ public final class Takeover {
     }
 
     private void endLost(Publisher claimed, Set<UUID> known) {
-        int ended = claimed.endLost(exchange, known, clock.instant());
+        int ended = claimed.endLost(known, clock.instant());
         if (ended > 0) {
             log.warn("Ended {} open events that nobody can go on with", ended);
         }

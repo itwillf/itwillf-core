@@ -75,9 +75,12 @@ function venueName(venue: Venue, { coin, venues }: LiveEvent): string {
   const exchange = exchangeName(venue.exchange)
   if (venues.filter((v) => v.exchange === venue.exchange).length < 2) return exchange
   const { pair } = venue
+  // "XYZ (Bybit)" is an XYZ that is another coin than that of the other exchange.
+  const suffix = ` (${exchange})`
+  const ticker = coin.endsWith(suffix) ? coin.slice(0, -suffix.length) : coin
   // XYZUSDT reads better as XYZ/USDT. A pair that does not start with the coin stays as it is.
-  const quote = pair.startsWith(coin) ? pair.slice(coin.length) : ''
-  return `${exchange} ${/^[A-Z]/.test(quote) ? `${coin}/${quote}` : pair}`
+  const quote = pair.startsWith(ticker) ? pair.slice(ticker.length) : ''
+  return `${exchange} ${/^[A-Z]/.test(quote) ? `${ticker}/${quote}` : pair}`
 }
 
 /** Just the text when there is no address to link to. */

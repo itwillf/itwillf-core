@@ -57,6 +57,11 @@ function downExchanges(s: Status): string[] {
   return s.scanner?.exchanges.filter((x) => !x.up).map((x) => x.exchange) ?? []
 }
 
+function allDown(s: Status): boolean {
+  const down = downExchanges(s).length
+  return down > 0 && down === s.scanner?.exchanges.length
+}
+
 export function headerText(connected: boolean, s: Status | null, serverNow: number): string {
   if (!connected) return 'Reconnecting'
   if (!s?.scanner) return 'Scanner delayed'
@@ -69,9 +74,8 @@ export function headerText(connected: boolean, s: Status | null, serverNow: numb
 }
 
 export function emptyText(connected: boolean, s: Status | null, serverNow: number): string {
-  const healthy =
-    connected && !!s?.scanner && !delayed(s.scanner.heartbeatAt, serverNow) && downExchanges(s).length === 0
-  return healthy ? 'Nothing unusual right now' : 'Waiting for the scanner'
+  const watching = connected && !!s?.scanner && !delayed(s.scanner.heartbeatAt, serverNow) && !allDown(s)
+  return watching ? 'Nothing unusual right now' : 'Waiting for the scanner'
 }
 
 /** The address if it is safe to link to (https), else undefined. */

@@ -38,6 +38,7 @@ class ReplayTest {
     private static final Instrument BTC = pair("BTC");
     private static final Instrument COIN = pair("币安COIN");
     private static final Instrument NEW = pair("NEW");
+    private static final List<String> BOTH = List.of("binance", "bybit");
     /** Dollars in 10 s. */
     private static final double VOLUME = 6_000;
 
@@ -52,6 +53,10 @@ class ReplayTest {
     @AfterEach
     void close() {
         pool.close();
+    }
+
+    private static Instrument onBybit(Instrument pair) {
+        return new Instrument("bybit", pair.symbol(), pair.base(), pair.quote());
     }
 
     private static Instrument pair(String base) {
@@ -185,6 +190,60 @@ class ReplayTest {
         assertEquals("", event.get("listed_at"));
     }
 
+    // Two exchanges
+
+    /** Joined within ten minutes, so the pump of both at minute 30 is one event. */
+    @Test
+    void bothExchanges() throws Exception {
+        for (Instrument[] pairs : new Instrument[][] {{BTC, COIN}, {onBybit(BTC), onBybit(COIN)}}) {
+            past(START, pairs);
+            minutes(START, 60, 30, pairs);
+        }
+
+        Map<String, String> event = only(replay(BOTH, 10, START, START + HOUR_MS));
+
+        assertEquals("币安COIN", event.get("coin"));
+        assertEquals("ALERT", event.get("level"));
+        assertEquals("binance bybit", event.get("exchanges"));
+    }
+
+    @Test
+    void anExchangeWithoutHistoryChangesNothing() throws Exception {
+        past(START, BTC, COIN);
+        minutes(START, 60, 30, BTC, COIN);
+
+        Map<String, String> both = new HashMap<>(only(replay(BOTH, 10, START, START + HOUR_MS)));
+        assertEquals("binance", both.remove("exchanges"));
+        assertEquals("binance", both.remove("exchanges_at_alert"));
+
+        assertEquals(only(replay(10, START, START + HOUR_MS)), both);
+    }
+
+    /** Bybit goes on meanwhile, so its minutes are played, and those of Binance are unknown and not quiet. */
+    @Test
+    void aJumpAcrossMinutesThatOneExchangeMissesIsNoMove() throws Exception {
+        past(START, BTC, COIN);
+        minutes(START, 30, -1, BTC, COIN);
+        put(START + 40 * MINUTE_MS, 20, 1.1, Set.of(), BTC, COIN);
+        past(START, onBybit(BTC), onBybit(COIN));
+        minutes(START, 60, -1, onBybit(BTC), onBybit(COIN));
+
+        assertEquals(List.of(), replay(BOTH, 10, START, START + HOUR_MS));
+    }
+
+    @Test
+    void bothExchangesInMinuteBars() throws Exception {
+        for (Instrument[] pairs : new Instrument[][] {{BTC, COIN}, {onBybit(BTC), onBybit(COIN)}}) {
+            past(START, pairs);
+            minutes(START, 60, 30, pairs);
+            String exchange = pairs[0].exchange();
+            store.put(BarChunk.hour(START, store.read(exchange, 10,
+                    Instant.ofEpochMilli(START), Instant.ofEpochMilli(START + HOUR_MS))));
+        }
+
+        assertEquals("binance bybit", only(replay(BOTH, 60, START, START + HOUR_MS)).get("exchanges"));
+    }
+
     // The command
 
     @Test
@@ -205,7 +264,8 @@ class ReplayTest {
 
     @Test
     void aWrongOptionFails() throws Exception {
-        for (String option : new String[] {"--dais=1", "--days=0", "--bars=30", "--itwillf.detection.page-baar=7"}) {
+        for (String option : new String[] {"--dais=1", "--days=0", "--bars=30", "--exchanges=kraken",
+                "--itwillf.detection.page-baar=7"}) {
             Result result = command(option.startsWith("--days") ? new String[] {option}
                     : new String[] {"--days=1", option});
 
@@ -247,7 +307,7 @@ class ReplayTest {
             for (Instrument pair : pairs) {
                 bars.put(pair, bars(60, 1, 6 * VOLUME));
             }
-            store.put(new BarChunk("binance", 60, untilMs - hour * HOUR_MS, bars));
+            store.put(new BarChunk(pairs[0].exchange(), 60, untilMs - hour * HOUR_MS, bars));
         }
     }
 
@@ -277,7 +337,7 @@ class ReplayTest {
                 }
                 bars.put(pairs[pairs.length - 1], risen);
             }
-            store.put(new BarChunk("binance", 10, fromMs + minute * MINUTE_MS, bars));
+            store.put(new BarChunk(pairs[0].exchange(), 10, fromMs + minute * MINUTE_MS, bars));
         }
     }
 
@@ -287,7 +347,7 @@ class ReplayTest {
             for (Instrument pair : pairs) {
                 bars.put(pair, unknown.contains(pair) ? new Bar[6] : bars(6, risen, VOLUME));
             }
-            store.put(new BarChunk("binance", 10, fromMs + minute * MINUTE_MS, bars));
+            store.put(new BarChunk(pairs[0].exchange(), 10, fromMs + minute * MINUTE_MS, bars));
         }
     }
 
@@ -304,8 +364,14 @@ class ReplayTest {
     // What comes out
 
     private List<Map<String, String>> replay(int barSeconds, long fromMs, long toMs) throws IOException {
-        var report = new ReplayReport();
-        new Replay(store, barSeconds, ReplayOptions.parse(new String[0], Set.of()).settings(), report)
+        return replay(List.of("binance"), barSeconds, fromMs, toMs);
+    }
+
+    private List<Map<String, String>> replay(List<String> exchanges, int barSeconds, long fromMs, long toMs)
+            throws IOException {
+        var report = new ReplayReport(exchanges);
+        new Replay(store, exchanges, barSeconds, ReplayOptions.parse(new String[0], Set.of()).settings(), report,
+                List.of())
                 .run(fromMs, toMs);
         Path file = directory.resolve("events.csv");
         report.write(file);

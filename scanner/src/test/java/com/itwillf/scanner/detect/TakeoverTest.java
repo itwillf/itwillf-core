@@ -15,6 +15,7 @@ import com.itwillf.store.Database;
 import com.itwillf.store.EventJson;
 import com.itwillf.store.EventStore;
 import com.itwillf.store.StoreException;
+import com.itwillf.store.testing.EventSamples;
 import com.itwillf.store.testing.TestDatabase;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.SQLException;
@@ -25,6 +26,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -49,7 +51,8 @@ class TakeoverTest {
     private volatile boolean youngBeats = true;
 
     private EventPublisher publisher() {
-        return new EventPublisher(new Takeover("binance", store, clock), new PageFeed(store), Duration.ofMillis(50));
+        return new EventPublisher(new Takeover(store, Set.of("binance"), clock), new PageFeed(store),
+                Duration.ofMillis(50));
     }
 
     @AfterEach
@@ -132,12 +135,26 @@ class TakeoverTest {
         publisher.publish(List.of(stored(B))); // without a memory
 
         clock.now = START.plusSeconds(60);
-        var resumed = young.begin();
+        var resumed = young.begin().events();
 
         assertEquals(List.of(A), ids(resumed));
         assertEquals(Phase.BUILDING, stored(A).phase());
         assertEquals(EndReason.DATA_LOST, stored(B).endReason());
         assertEquals(clock.now, stored(B).endedAt());
+    }
+
+    /** As after a restart without Bybit, however short the pause. */
+    @Test
+    void endsOpenEventsThatAreOnNoneOfItsExchanges() {
+        TrackedEvent both = event(A, "ABC", Level.MOVE, Phase.BUILDING, 0);
+        leaveBehind(new TrackedEvent(EventSamples.only("bybit", both.event()), both.memory()),
+                event(B, "XYZ", Level.MOVE, Phase.BUILDING, 0)); // on both
+
+        clock.now = START.plusSeconds(20);
+
+        assertEquals(List.of(B), ids(young.begin().events()));
+        assertEquals(EndReason.DATA_LOST, stored(A).endReason());
+        assertEquals(Phase.BUILDING, stored(B).phase());
     }
 
     @Test
@@ -146,7 +163,7 @@ class TakeoverTest {
 
         clock.now = START.plusSeconds(300);
 
-        assertEquals(List.of(A), ids(young.begin()));
+        assertEquals(List.of(A), ids(young.begin().events()));
         assertEquals(Phase.BUILDING, stored(A).phase());
     }
 
@@ -158,7 +175,7 @@ class TakeoverTest {
 
         clock.now = START.plusMillis(300_001);
 
-        assertEquals(List.of(B), ids(young.begin()));
+        assertEquals(List.of(B), ids(young.begin().events()));
         assertEquals(EndReason.DATA_LOST, stored(A).endReason());
         assertEquals(clock.now, stored(A).endedAt());
         assertEquals(EndReason.QUIET, stored(B).endReason());
@@ -168,7 +185,7 @@ class TakeoverTest {
     void endsOpenEventsIfNobodyEverSentAHeartbeat() {
         store.claim().publishTracked(List.of(event(A, "ABC", Level.MOVE, Phase.BUILDING, 0)));
 
-        assertEquals(List.of(), ids(young.begin()));
+        assertEquals(List.of(), ids(young.begin().events()));
         assertEquals(EndReason.DATA_LOST, stored(A).endReason());
     }
 
@@ -186,7 +203,7 @@ class TakeoverTest {
         Thread.sleep(200); // several heartbeats, if it sent any
 
         assertEquals(1, pairs());
-        assertEquals(List.of(), ids(young.begin()));
+        assertEquals(List.of(), ids(young.begin().events()));
         assertEquals(EndReason.DATA_LOST, stored(A).endReason());
         awaitPairs(2);
     }
@@ -198,7 +215,7 @@ class TakeoverTest {
             statement.execute("update scanner_status set body = '{\"heartbeatAt\": \"noon\"}'");
         }
 
-        assertEquals(List.of(), ids(young.begin()));
+        assertEquals(List.of(), ids(young.begin().events()));
         assertEquals(EndReason.DATA_LOST, stored(A).endReason());
     }
 

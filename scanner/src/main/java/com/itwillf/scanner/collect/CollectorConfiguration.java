@@ -2,7 +2,11 @@ package com.itwillf.scanner.collect;
 
 import com.itwillf.adapters.binance.BinanceAdapter;
 import com.itwillf.adapters.binance.BinanceSettings;
+import com.itwillf.adapters.bybit.BybitAdapter;
+import com.itwillf.adapters.bybit.BybitSettings;
 import com.itwillf.core.MarketWatch;
+import com.itwillf.core.coin.CoinRules;
+import com.itwillf.core.detect.CoinTable;
 import com.itwillf.core.market.ExchangeAdapter;
 import com.itwillf.scanner.detect.CoinsFile;
 import com.itwillf.scanner.detect.DetectionProperties;
@@ -11,6 +15,7 @@ import com.itwillf.scanner.detect.Heartbeat;
 import com.itwillf.scanner.detect.LiveWatch;
 import com.itwillf.scanner.detect.PageFeed;
 import com.itwillf.scanner.detect.PageFeedServlet;
+import com.itwillf.scanner.detect.SharedStart;
 import com.itwillf.scanner.detect.Takeover;
 import com.itwillf.scanner.detect.WarmUp;
 import com.itwillf.store.BarStore;
@@ -20,7 +25,9 @@ import com.itwillf.store.EventStore;
 import com.zaxxer.hikari.HikariDataSource;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.UUID;
+import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -36,11 +43,11 @@ import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.util.StringUtils;
 
 /**
- * Collects Binance trades into the price history and publishes the events found in them, if there
- * is a database.
+ * Collects the trades of every enabled exchange into the price history and publishes the events found
+ * in them, if there is a database.
  *
- * <p>Spring closes a bean before the beans it was made from. So on shutdown the adapter closes
- * first, then the loop, the warm-up, the event publisher, the history writer and the pools, and
+ * <p>Spring closes a bean before the beans it was made from. So on shutdown the adapters close
+ * first, then the loop, the warm-ups, the event publisher, the history writer and the pools, and
  * each hands what it still has to the next.
  */
 @Configuration(proxyBeanMethods = false)
@@ -49,13 +56,13 @@ class CollectorConfiguration {
 
     private static final Logger log = LoggerFactory.getLogger(CollectorConfiguration.class);
 
-    private static final String BINANCE = "binance";
+    /** Of each exchange. */
     private static final int QUEUE_SIZE = 100_000;
     private static final Duration RETRY_DELAY = Duration.ofSeconds(5);
 
     CollectorConfiguration(CollectorProperties properties) {
         log.info(StringUtils.hasText(properties.databaseUrl())
-                ? "Collecting Binance trades into the database"
+                ? "Collecting the trades of " + String.join(" and ", properties.exchanges()) + " into the database"
                 : "No DATABASE_URL, so nothing is collected");
     }
 
@@ -95,8 +102,10 @@ class CollectorConfiguration {
         /** After the writer, so that it closes before it. */
         @Bean
         @DependsOn("historyWriter")
-        EventPublisher eventPublisher(@Qualifier("eventPool") HikariDataSource pool, PageFeed feed) {
-            return new EventPublisher(new Takeover(BINANCE, new EventStore(pool), Clock.systemUTC()), feed);
+        EventPublisher eventPublisher(@Qualifier("eventPool") HikariDataSource pool, PageFeed feed,
+                                      CollectorProperties properties) {
+            return new EventPublisher(
+                    new Takeover(new EventStore(pool), properties.exchanges(), Clock.systemUTC()), feed);
         }
 
         @Bean
@@ -111,52 +120,88 @@ class CollectorConfiguration {
         }
 
         @Bean
-        LiveWatch liveWatch(DetectionProperties detection, EventPublisher publisher) {
-            return new LiveWatch(new MarketWatch(BINANCE, detection.settings(), CoinsFile.read(),
-                    UUID::randomUUID, publisher::changed));
+        CoinsFile.Coins coins(CollectorProperties properties) {
+            return CoinsFile.read(properties.exchanges());
         }
 
         @Bean
-        WarmUp warmUp(BarStore store, LiveWatch watch, EventPublisher publisher) {
-            return new WarmUp(BINANCE, store, watch, publisher::begin, Clock.systemUTC());
+        LiveWatch liveWatch(CollectorProperties properties, CoinsFile.Coins coins, DetectionProperties detection,
+                            EventPublisher publisher) {
+            // In the order of the properties: the first one is special.
+            var tables = new LinkedHashMap<String, CoinTable>();
+            properties.exchanges().forEach(exchange -> tables.put(exchange, coins.byExchange().get(exchange)));
+            return new LiveWatch(new MarketWatch(tables, new CoinRules(coins.joined(), coins.separate()),
+                    detection.settings(), UUID::randomUUID, publisher::changed, publisher::joined, found -> { }));
         }
 
         @Bean
-        Heartbeat heartbeat(LiveWatch watch, WarmUp warmUp, EventPublisher publisher) {
-            var heartbeat = new Heartbeat(BINANCE, watch, warmUp::ready, Clock.systemUTC());
+        PerExchange<WarmUp> warmUps(CollectorProperties properties, BarStore store, LiveWatch watch,
+                                    EventPublisher publisher) {
+            var start = new SharedStart(properties.exchanges(), properties.startPatience(), publisher::begin);
+            return perExchange(properties,
+                    exchange -> new WarmUp(exchange, store, watch, start, Clock.systemUTC()));
+        }
+
+        @Bean
+        Heartbeat heartbeat(LiveWatch watch, PerExchange<WarmUp> warmUps, EventPublisher publisher) {
+            var heartbeat = new Heartbeat(watch,
+                    () -> warmUps.byExchange().values().stream().mapToInt(WarmUp::ready).sum(), Clock.systemUTC());
             publisher.start(heartbeat::status);
             return heartbeat;
         }
 
-        /** After the warm-up, so that it closes before it: what it still does may make events. */
+        /** After the warm-ups, so that it closes before them: what it still does may make events. */
         @Bean(initMethod = "start")
-        @DependsOn("warmUp")
-        MarketLoop marketLoop(LiveWatch watch, HistoryWriter writer) {
-            return new MarketLoop(BINANCE, QUEUE_SIZE, watch, minute -> {
+        @DependsOn("warmUps")
+        MarketLoop marketLoop(CollectorProperties properties, LiveWatch watch, HistoryWriter writer) {
+            return new MarketLoop(properties.exchanges(), QUEUE_SIZE, watch, minute -> {
                 writer.add(minute);
                 watch.history(minute);
             }, Clock.systemUTC());
         }
 
-        /** Started here, which returns at once, so that the loop and the warm-up are known to outlive it. */
+        /** Started here, which returns at once, so that the loop and the warm-ups are known to outlive them. */
         @Bean
-        ExchangeAdapter binanceAdapter(CollectorProperties properties, MarketLoop loop, WarmUp warmUp) {
-            var adapter = new BinanceAdapter(BinanceSettings.defaults(
-                    properties.binance().restUrl(), properties.binance().streamUrl()));
-            warmUp.start(adapter, loop.coverage(), loop::execute);
-            adapter.start(loop);
-            return adapter;
+        PerExchange<ExchangeAdapter> adapters(CollectorProperties properties, CoinsFile.Coins coins,
+                                              MarketLoop loop, PerExchange<WarmUp> warmUps) {
+            PerExchange<ExchangeAdapter> adapters =
+                    perExchange(properties, exchange -> adapter(exchange, properties, coins));
+            adapters.byExchange().forEach((exchange, adapter) -> {
+                warmUps.of(exchange).start(adapter, loop.coverage(exchange), work -> loop.execute(exchange, work));
+                adapter.start(loop.feed(exchange));
+            });
+            return adapters;
+        }
+
+        private static ExchangeAdapter adapter(String exchange, CollectorProperties properties,
+                                               CoinsFile.Coins coins) {
+            return switch (exchange) {
+                case CollectorProperties.BINANCE -> new BinanceAdapter(BinanceSettings.defaults(
+                        properties.binance().restUrl(), properties.binance().streamUrl()));
+                case CollectorProperties.BYBIT -> new BybitAdapter(BybitSettings.defaults(
+                        properties.bybit().restUrl(), properties.bybit().streamUrl())
+                        .withKnownStocks(coins.byExchange().get(exchange).stocks()));
+                default -> throw new IllegalArgumentException("no adapter for " + exchange);
+            };
+        }
+
+        private static <T extends AutoCloseable> PerExchange<T> perExchange(CollectorProperties properties,
+                                                                            Function<String, T> part) {
+            var parts = new LinkedHashMap<String, T>();
+            properties.exchanges().forEach(exchange -> parts.put(exchange, part.apply(exchange)));
+            return new PerExchange<>(parts);
         }
 
         @Bean(initMethod = "start")
-        Housekeeping housekeeping(BarStore store, @Qualifier("historyPool") HikariDataSource pool) {
-            return new Housekeeping(BINANCE, store, new Cleanup(pool), Clock.systemUTC());
+        Housekeeping housekeeping(CollectorProperties properties, BarStore store,
+                                  @Qualifier("historyPool") HikariDataSource pool) {
+            return new Housekeeping(properties.exchanges(), store, new Cleanup(pool), Clock.systemUTC());
         }
 
         @Bean(initMethod = "start")
-        MinuteReport minuteReport(MarketLoop loop, HistoryWriter writer, WarmUp warmUp, LiveWatch watch,
-                                  EventPublisher publisher) {
-            return new MinuteReport(loop, writer, warmUp, watch, publisher);
+        MinuteReport minuteReport(MarketLoop loop, HistoryWriter writer, PerExchange<WarmUp> warmUps,
+                                  LiveWatch watch, EventPublisher publisher) {
+            return new MinuteReport(loop, writer, warmUps.byExchange(), watch, publisher);
         }
     }
 }

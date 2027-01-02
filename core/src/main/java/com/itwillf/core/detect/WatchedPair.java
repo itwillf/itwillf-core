@@ -55,6 +55,8 @@ final class WatchedPair {
     private long listedAtMs = -1;
     /** The end of the first bar that is known to have traded. */
     private long firstTradedMs = Long.MAX_VALUE;
+    /** The start of the last second in which it traded; 0 before any. */
+    private long lastTradedMs;
     /** In the quote currency; since the listing for a new one. */
     private double dayVolume;
     private long refreshAtMs;
@@ -118,6 +120,7 @@ final class WatchedPair {
         if (bar != null && bar.trades() > 0) {
             dayVolume += bar.buyVolume() + bar.sellVolume();
             firstTradedMs = Math.min(firstTradedMs, (second + 1) * SECOND_MS);
+            lastTradedMs = second * SECOND_MS;
         }
         return true;
     }
@@ -160,6 +163,10 @@ final class WatchedPair {
     boolean isKnownSince(long ms) {
         long last = seconds.last();
         return seconds.isKnown(last, last + 1) && (last + 1) * SECOND_MS >= ms;
+    }
+
+    long lastTradedMs() {
+        return lastTradedMs;
     }
 
     /** Whether it was listed within the past 24 hours. */
@@ -281,6 +288,17 @@ final class WatchedPair {
         long from = second + 1 - windows.get(window).seconds();
         return seconds.isKnown(from, second + 1)
                 && (from * SECOND_MS >= firstTradedMs || !isYoung((second + 1) * SECOND_MS));
+    }
+
+    /** Whether the shortest window that ends now is whole and has a normal. */
+    boolean hasShortestWindow() {
+        int shortest = 0;
+        for (int i = 1; i < windows.size(); i++) {
+            if (windows.get(i).seconds() < windows.get(shortest).seconds()) {
+                shortest = i;
+            }
+        }
+        return isWhole(shortest, seconds.last()) && normal(shortest) != null;
     }
 
     /** In the quote currency; NaN if the window is not whole or nothing ever traded. */

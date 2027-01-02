@@ -25,7 +25,7 @@ class MigrationsTest {
 
             Migrations.run(pool);
 
-            assertEquals("3", query(url, "select count(*) from flyway_schema_history"));
+            assertEquals("4", query(url, "select count(*) from flyway_schema_history"));
             assertEquals("1 7 9", query(url, "select concat_ws(' ', id, number, revision) from publisher"));
         }
     }
@@ -42,7 +42,8 @@ class MigrationsTest {
         try (Connection connection = Database.connect(url); var statement = connection.createStatement()) {
             statement.execute("drop table bar_chunk");
             statement.execute("alter table event drop column memory");
-            statement.execute("delete from flyway_schema_history where version in ('2', '3')");
+            statement.execute("drop table coin_link");
+            statement.execute("delete from flyway_schema_history where version in ('2', '3', '4')");
         }
         TestDatabase.cutOff(url);
 

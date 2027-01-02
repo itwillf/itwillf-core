@@ -15,22 +15,23 @@ dependencies {
     testImplementation(testFixtures(project(":store")))
 }
 
-// Stands in for Binance in a load test: docs/load-tests.
+// Stands in for Binance in a load test, and with --bybit-pairs for Bybit too: docs/load-tests.
 // ./gradlew :scanner:loadSource --args='--pairs=3000 --rate=5000 --burst=20000 --minutes=15'
+// Also: --bybit-pairs=500 --bybit-rate=1000 --bybit-burst=10000, which is one second of each minute.
 tasks.register<JavaExec>("loadSource") {
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass = "com.itwillf.scanner.load.LoadSource"
 }
 
-// Chooses and checks the settings of the detection with Binance's public archive: docs/tuning.
-// ./gradlew :scanner:archiveDownload --args='--to=2026-12-27 --days=15 --dir=/tmp/archive'
+// Chooses and checks the settings of the detection with the exchanges' public archives: docs/tuning.
+// ./gradlew :scanner:archiveDownload --args='--exchanges=binance,bybit --to=2026-12-27 --days=15 --dir=/tmp/archive'
 tasks.register<JavaExec>("archiveDownload") {
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass = "com.itwillf.scanner.archive.ArchiveDownload"
     maxHeapSize = "4g"
 }
 
-// ./gradlew :scanner:archiveReplay --args='--dir=/tmp/archive --from=2026-12-13 --to=2026-12-23'
+// ./gradlew :scanner:archiveReplay --args='--exchanges=binance,bybit --dir=/tmp/archive --from=2026-12-13 --to=2026-12-23'
 // One core and about 1 GB each, so that several can run at once.
 tasks.register<JavaExec>("archiveReplay") {
     classpath = sourceSets.test.get().runtimeClasspath

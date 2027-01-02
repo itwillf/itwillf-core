@@ -1,5 +1,6 @@
 package com.itwillf.store;
 
+import com.itwillf.core.coin.CoinLink;
 import com.itwillf.core.event.TrackedEvent;
 import com.itwillf.core.feed.PageEvent;
 import java.sql.Connection;
@@ -18,10 +19,6 @@ import javax.sql.DataSource;
 public final class EventStore {
 
     private static final System.Logger LOG = System.getLogger(EventStore.class.getName());
-
-    /** A condition on {@code event}. An event's exchange, the parameter, is that of its venues. */
-    static final String OF_EXCHANGE =
-            "body -> 'venues' @> jsonb_build_array(jsonb_build_object('exchange', ?::text))";
 
     private static final String PAGE_COLUMNS = "id, revision, started_at, on_page, body::text";
 
@@ -83,19 +80,18 @@ public final class EventStore {
     }
 
     /**
-     * Events of this exchange that are not over, or ended after {@code endedAfter}, with their
-     * memory, oldest start first. One that cannot be read is left out.
+     * Events that are not over, or ended after {@code endedAfter}, with their memory, oldest start
+     * first. One that cannot be read is left out.
      */
-    public List<TrackedEvent> resumable(String exchange, Instant endedAfter) {
+    public List<TrackedEvent> resumable(Instant endedAfter) {
         return inTransaction(dataSource, connection -> {
             try (var statement = connection.prepareStatement("""
                     select id, body::text, memory::text from event
-                    where memory is not null and %s
+                    where memory is not null
                       and (phase <> 'over' or (body ->> 'endedAt')::timestamptz > ?)
                     order by started_at, id
-                    """.formatted(OF_EXCHANGE))) {
-                statement.setString(1, exchange);
-                Publisher.setInstant(statement, 2, endedAfter);
+                    """)) {
+                Publisher.setInstant(statement, 1, endedAfter);
                 try (ResultSet rows = statement.executeQuery()) {
                     var events = new ArrayList<TrackedEvent>();
                     while (rows.next()) {
@@ -110,6 +106,24 @@ public final class EventStore {
                     }
                     return events;
                 }
+            }
+        });
+    }
+
+    /** Every join of two tickers that was stored, in the order of their tickers. */
+    public List<CoinLink> coinLinks() {
+        return inTransaction(dataSource, connection -> {
+            try (var statement = connection.prepareStatement(
+                    "select ticker, exchange, other_exchange, joined_at, price, other_price from coin_link"
+                            + " order by ticker collate \"C\", exchange, other_exchange");
+                 var rows = statement.executeQuery()) {
+                var links = new ArrayList<CoinLink>();
+                while (rows.next()) {
+                    links.add(new CoinLink(rows.getString(1), rows.getString(2), rows.getString(3),
+                            rows.getObject(4, OffsetDateTime.class).toInstant(),
+                            rows.getDouble(5), rows.getDouble(6)));
+                }
+                return links;
             }
         });
     }
