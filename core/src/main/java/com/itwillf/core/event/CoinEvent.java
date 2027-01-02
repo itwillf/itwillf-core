@@ -388,7 +388,8 @@ final class CoinEvent {
 
     /**
      * In the coin's liquid pair, which need not lead: the lead does not return to it after an
-     * outage. While that pair is silent, in the lead, if it is liquid on another exchange.
+     * outage. While that pair is silent, or if its start price is unknown, in the lead, if that is
+     * liquid too. An estimate would only repeat what the lead did.
      */
     private boolean isMoveOf(double move, long nowMs, Prices prices) {
         Instrument liquid = prices.liquid().get(key);
@@ -396,12 +397,15 @@ final class CoinEvent {
             return lead.isMoveOf(move);
         }
         long heardMs = Coins.lastKnownMs(liquid, nowMs - Coins.HEARD_MS, nowMs, prices);
-        if (heardMs == Coins.UNKNOWN) {
+        // Kept, because it is soon too long ago to be asked for.
+        Double start = startPrices.computeIfAbsent(Coins.keyOf(liquid), absent -> {
+            double known = knownStartPrice(liquid, prices);
+            return known > 0 ? known : null;
+        });
+        if (heardMs == Coins.UNKNOWN || start == null) {
             return lead.isMoveOf(move) && coins.isLiquidDollar(lead.pair(), prices);
         }
-        Double start = startPrices.get(Coins.keyOf(liquid));
-        double startPrice = start == null ? startPriceOf(liquid, prices) : start;
-        return lead.isMoveOf(move, startPrice, prices.priceAt(liquid, heardMs));
+        return lead.isMoveOf(move, start, prices.priceAt(liquid, heardMs));
     }
 
     void endIfQuiet(long nowMs) {
@@ -487,11 +491,19 @@ final class CoinEvent {
     }
 
     /**
+     * Not above 0 if nobody knows. An event after a move the other way counts from that one's start,
+     * which was before {@code startMs}.
+     */
+    private double knownStartPrice(Instrument pair, Prices prices) {
+        return afterOpposite ? 0 : prices.priceAt(pair, startMs);
+    }
+
+    /**
      * If unknown, as if the pair had moved as much as the lead. Both prices are of one second,
      * because one exchange may run behind the other.
      */
     private double startPriceOf(Instrument pair, Prices prices) {
-        double known = prices.priceAt(pair, startMs);
+        double known = knownStartPrice(pair, prices);
         if (known > 0) {
             return known;
         }

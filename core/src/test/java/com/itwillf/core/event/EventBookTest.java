@@ -504,6 +504,22 @@ class EventBookTest {
         assertEquals(Level.MOVE, lastEvent().level());
     }
 
+    /** Binance is 14 s behind at the start, and its price of then is soon too long ago. */
+    @Test
+    void aThinPairAloneIsNoAlertHoweverLongItLasts() {
+        alsoOnBybit();
+        join("XYZ");
+        bybit.dayVolumes.put(ON_BYBIT, 200_000.0);
+        prices.behind(XYZ, 14_000);
+        bybit.set(ON_BYBIT, ms(10), 160);
+        second(10, move(ON_BYBIT, 10, 0.6, 8));
+        for (int s = 11; s <= 420; s++) {
+            second(s, move(ON_BYBIT, s, 0.02, 1));
+        }
+        assertEquals(1, events().size());
+        assertEquals(Level.MOVE, lastEvent().level());
+    }
+
     /** Its price of 20 s ago says nothing about how far it is from the start now. */
     @Test
     void aLiquidPairThatRunsBehindGetsItsOwnStartPrice() {
