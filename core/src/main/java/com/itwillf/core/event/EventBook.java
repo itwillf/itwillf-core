@@ -33,8 +33,6 @@ public final class EventBook {
     /** The older of two events goes on when their coins are joined. */
     private static final Comparator<CoinEvent> OLDEST_FIRST =
             Comparator.comparingLong(CoinEvent::startMs).thenComparingLong(CoinEvent::detectedMs);
-    /** An exchange that was last heard of longer ago may be down, though nobody has noticed. */
-    private static final long HEARD_MS = 15_000;
     private static final long SECOND_MS = 1_000;
 
     private final DetectionSettings settings;
@@ -172,7 +170,7 @@ public final class EventBook {
             return false;
         }
         Instrument other = coins.liquidElsewhere(coin, detection.pair().exchange(), prices::canDetect,
-                nowMs - HEARD_MS, nowMs, prices);
+                nowMs - Coins.HEARD_MS, nowMs, prices);
         return other != null && standsStill(other, detection, prices);
     }
 
@@ -181,7 +179,7 @@ public final class EventBook {
      * False if its price at either end of the window is unknown.
      */
     private boolean standsStill(Instrument other, Detection detection, Prices prices) {
-        long endMs = Math.min(detection.atMs(), Coins.lastKnownMs(other, nowMs - HEARD_MS, nowMs, prices));
+        long endMs = Math.min(detection.atMs(), Coins.lastKnownMs(other, nowMs - Coins.HEARD_MS, nowMs, prices));
         double before = prices.priceAt(other, endMs - detection.windowSeconds() * SECOND_MS);
         double change = prices.priceAt(other, endMs) / before - 1;
         return (detection.change() < 0 ? -change : change) < minMove(detection); // Never if it is NaN.

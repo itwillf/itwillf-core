@@ -190,7 +190,7 @@ All detections on a coin feed one event. Its strength is the larger of its price
 | `move` | strength ≥ page bar | page | 50–150 a day **(call)** |
 | `alert` | strength ≥ alert bar, or a move of 20% | page, marked, and Telegram | 5–15 a day |
 
-- An event whose price is 20% or more from its start is an `alert`, however slowly it got there **(tune)** (decided 2027-01-02). This too needs the coin's liquid dollar pair, if it has one: of both exchanges, the pair where the most is traded. It counts for the busy periods below, but is never held back by them.
+- An event whose price is 20% or more from its start is an `alert`, however slowly it got there **(tune)** (decided 2027-01-02). This is measured in the coin's liquid dollar pair, if it has one: of both exchanges, the one with the most trade, even if another pair leads. If that pair has been silent for 15 s, the leading pair decides, if it is liquid too. It counts for the busy periods below, but is never held back by them.
 - A `move` that strengthens is promoted to `alert`. An alert is never demoted.
 - Promotion happens only while the event is building or peaking. A fading move never starts a Telegram alert.
 - If a coin has a liquid dollar pair, a detection only on another pair of that coin can make a `move` but not an `alert`.

@@ -447,6 +447,82 @@ class EventBookTest {
         assertEquals(Level.MOVE, pump(13).level());
     }
 
+    private void onBoth(int second, double price, Detection... detections) {
+        bybit.set(ON_BYBIT, ms(second), price);
+        second(second, price, detections);
+    }
+
+    /** The lead stays on Bybit, though Binance has the liquid pair. */
+    @Test
+    void aLargeMoveIsAnAlertAfterAnOutageOfTheLead() {
+        alsoOnBybit();
+        join("XYZ");
+        onBoth(10, 110, move(XYZ, 10, 0.1, 8), move(ON_BYBIT, 10, 0.1, 8));
+        prices.unknown(XYZ, ms(10), ms(20));
+        pass(10, 21);
+        onBoth(22, 115);
+        pass(22, 29);
+        assertEquals("bybit:XYZUSDT", last().memory().leadSymbol());
+
+        onBoth(30, 149, move(XYZ, 30, 0.1, 8));
+        assertEquals(Level.MOVE, lastEvent().level());
+        onBoth(31, 150);
+
+        assertEquals("bybit:XYZUSDT", last().memory().leadSymbol());
+        assertEquals(Level.ALERT, lastEvent().level());
+    }
+
+    @Test
+    void aLargeMoveIsAnAlertWhileTheLiquidPairIsSilent() {
+        alsoOnBybit();
+        join("XYZ");
+        onBoth(10, 110, move(XYZ, 10, 0.1, 8), move(ON_BYBIT, 10, 0.1, 8));
+        for (int s = 11; s <= 40; s++) {
+            prices.behind(XYZ, (s - 10) * 1_000);
+            bybit.set(ON_BYBIT, ms(s), s < 20 ? 110 : 150);
+            second(s);
+            // For 15 s it may still be heard of.
+            assertEquals(s < 25 ? Level.MOVE : Level.ALERT, lastEvent().level(), "second " + s);
+        }
+    }
+
+    @Test
+    void aLargeMoveThatTheLiquidPairDoesNotFollowIsNoAlert() {
+        alsoOnBybit();
+        join("XYZ");
+        bybit.set(ON_BYBIT, ms(10), 110);
+        second(10, move(ON_BYBIT, 10, 0.1, 8));
+        bybit.set(ON_BYBIT, ms(20), 160);
+        second(20);
+        assertEquals("bybit:XYZUSDT", last().memory().leadSymbol());
+        assertEquals(Level.MOVE, lastEvent().level());
+
+        // While nobody can tell, a thin pair does not decide.
+        bybit.dayVolumes.put(ON_BYBIT, 200_000.0);
+        prices.behind(XYZ, 20_000);
+        second(21);
+        assertEquals(Level.MOVE, lastEvent().level());
+    }
+
+    /** Its price of 20 s ago says nothing about how far it is from the start now. */
+    @Test
+    void aLiquidPairThatRunsBehindGetsItsOwnStartPrice() {
+        alsoOnBybit();
+        join("XYZ");
+        prices.behind(XYZ, 20_000);
+        for (int s = 1; s <= 50; s++) {
+            double price = 100 + Math.max(0, s - 10) * 0.9;
+            bybit.set(ON_BYBIT, ms(s), price);
+            prices.set(XYZ, ms(s), price);
+            second(s, s == 20 ? new Detection[] {detection(ON_BYBIT, 20, 10, 0.09, true, false, 8)}
+                    : s == 40 ? new Detection[] {detection(XYZ, 20, 10, 0.09, true, false, 8)}
+                    : new Detection[0]);
+            assertTrue(events().isEmpty() || Math.abs(last().event().startPrice() - 100) < 1e-6, "second " + s);
+        }
+        assertEquals("XYZUSDT", last().memory().leadSymbol());
+        assertTrue(lastEvent().priceChangePct() <= 18, lastEvent().priceChangePct() + "%"); // as at 30
+    }
+
     @Test
     void theAlertBarRisesInBusyPeriods() {
         List<Detection> three = new ArrayList<>();

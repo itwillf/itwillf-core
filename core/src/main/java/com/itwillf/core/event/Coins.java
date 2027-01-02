@@ -18,7 +18,11 @@ import java.util.function.Predicate;
 final class Coins {
 
     /** Before any price. */
-    private static final long UNKNOWN = 0;
+    static final long UNKNOWN = 0;
+    /** An exchange that was last heard of longer ago may be down, though nobody has noticed. */
+    static final long HEARD_MS = 15_000;
+    /** More than a connection may run behind before it counts as lost. */
+    static final long BEHIND_MS = 60_000;
     private static final long SECOND_MS = 1_000;
 
     private final CoinIdentity identity;
@@ -97,14 +101,19 @@ final class Coins {
                                long afterMs, long nowMs, Prices prices) {
         return prices.pairsOf(key).stream()
                 .filter(pair -> !pair.exchange().equals(exchange)
-                        && tables.get(pair.exchange()).dollars().contains(pair.quote())
-                        && prices.dayVolume(pair) >= minDayVolumeUsd
+                        && isLiquidDollar(pair, prices)
                         && prices.price(pair) > 0
                         && isFit.test(pair)
                         && lastKnownMs(pair, afterMs, nowMs, prices) != UNKNOWN)
                 .min(Comparator.comparingDouble(prices::dayVolume).reversed()
                         .thenComparing(Coins::keyOf))
                 .orElse(null);
+    }
+
+    /** Whether it is paid for in dollars, and enough of it is traded. False for null. */
+    boolean isLiquidDollar(Instrument pair, Prices prices) {
+        return pair != null && tables.get(pair.exchange()).dollars().contains(pair.quote())
+                && prices.dayVolume(pair) >= minDayVolumeUsd;
     }
 
     /** The last second after the first time and until the second that has a price; or UNKNOWN. */
